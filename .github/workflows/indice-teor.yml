@@ -1,0 +1,87 @@
+# ============================================================================
+# ÍNDICE DE TEOR DO TJRO — JURIS + DJEN num DuckDB pronto para baixar (#1733)
+# ============================================================================
+#
+# Monta, a partir dos itens já publicados (tjro-juris-{ano}, djen-tjro-{ano}),
+# um único DuckDB com texto, índice BM25, etiquetas (assunto TPU, verbetes de
+# ementa, tese, resultado) e grafo de citações com peso, e o publica comprimido
+# em archive.org/details/causaganha-indice-tjro. O consumidor (ex.: a skill
+# juris-tjro da PGE-RO) baixa o arquivo em vez de montar localmente, o que leva
+# horas numa máquina comum.
+#
+# O trabalho roda em /mnt: o disco raiz do runner tem ~14 GB livres, e o DJEN
+# de dois anos ocupa ~2,5 GB de fonte e ~15-20 GB de índice. Semanal (domingo,
+# 05:17 UTC), depois das coletas diárias; workflow_dispatch para rodar já.
+# ============================================================================
+
+name: Índice de teor (TJRO)
+
+on:
+  schedule:
+    - cron: "17 5 * * 0"
+  workflow_dispatch:
+    inputs:
+      anos_juris:
+        description: 'Anos do JURIS separados por espaço (padrão: os três últimos)'
+        required: false
+      anos_djen:
+        description: 'Anos do DJEN TJRO separados por espaço (padrão: o corrente e o anterior)'
+        required: false
+      publicar:
+        description: 'Publicar no Internet Archive'
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: indice-teor
+  cancel-in-progress: false
+
+jobs:
+  indice:
+    name: Montar e publicar o índice
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    environment: dev
+
+    env:
+      IAS3_ACCESS_KEY: ${{ secrets.IA_ACCESS_KEY }}
+      IAS3_SECRET_KEY: ${{ secrets.IA_SECRET_KEY }}
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+
+      - uses: ./.github/actions/setup
+        with:
+          dev: "false"
+
+      - name: Preparar /mnt
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /mnt/indice
+          sudo chown "$USER" /mnt/indice
+          df -h / /mnt
+
+      - name: Montar (e publicar)
+        env:
+          # Entradas do dispatch como variáveis de ambiente, nunca interpoladas
+          # no script (ver #1608/TM-01).
+          ANOS_JURIS: ${{ inputs.anos_juris }}
+          ANOS_DJEN: ${{ inputs.anos_djen }}
+          PUBLICAR: ${{ github.event_name == 'schedule' || inputs.publicar }}
+        run: |
+          set -euo pipefail
+          args=(--pasta /mnt/indice)
+          for a in $ANOS_JURIS $ANOS_DJEN; do
+            [[ "$a" =~ ^[0-9]{4}$ ]] || { echo "::error::ano inválido: $a" >&2; exit 1; }
+          done
+          # shellcheck disable=SC2206
+          if [ -n "$ANOS_JURIS" ]; then args+=(--anos-juris $ANOS_JURIS); fi
+          # shellcheck disable=SC2206
+          if [ -n "$ANOS_DJEN" ]; then args+=(--anos-djen $ANOS_DJEN); fi
+          if [ "$PUBLICAR" = "true" ]; then args+=(--publicar); fi
+          uv run indice-teor construir "${args[@]}"
+          df -h /mnt
