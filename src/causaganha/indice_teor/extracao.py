@@ -2,7 +2,8 @@
 
 Porta da skill ``juris-tjro`` do repositório pge-iperon/judicial (índice local
 que motivou a #1733). A extração é determinística (expressões regulares) e roda
-dentro do DuckDB; só a normalização das citações é Python (funções escalares).
+dentro do DuckDB, inclusive a normalização das citações (macros SQL em
+``MACROS``), sem função Python registrada no banco.
 
 Duas famílias:
 
@@ -22,7 +23,6 @@ Duas famílias:
 from __future__ import annotations
 
 import json
-import re
 from typing import TYPE_CHECKING
 
 
@@ -62,153 +62,88 @@ SUMTEMA = (
     r"(?:\s*(?:/|do\b|da\b)\s*(STJ|STF|TST|TJRO)\b)?"
 )
 NUCLEOS = {"lei": LEI, "precedente": PREC, "súmula": SUMTEMA}
-_PY = {t: re.compile(p, re.IGNORECASE) for t, p in NUCLEOS.items()}
 SECAO = (
     r"(?i)(?:dispositivos? relevantes? citados?|jurisprud[eê]ncia relevante citada)"
     r".{0,1000}.{0,1000}.{0,500}"
 )
-_PISTA_PRECEDENTE = re.compile(
+_PISTA_PRECEDENTE = (
     r"(?i)apela[çc][ãa]o|agravo|recurso|embargos|mandado|incidente|tjro|"
     r"ac[óo]rd[ãa]o|precedente|julgad|turma|c[âa]mara|tribunal"
 )
-_PISTA_ORIGEM = re.compile(r"(?i)origem|apenso|conexo|depend[êe]ncia|refer[eê]nte aos autos")
+_PISTA_ORIGEM = r"(?i)origem|apenso|conexo|depend[êe]ncia|refer[eê]nte aos autos"
 LIMIAR_MODELO = 50
 
-_CODIGOS = [
-    (r"(?i)c[óo]digo\s+de\s+processo\s+civil|^cpc$", "CPC"),
-    (r"(?i)c[óo]digo\s+tribut[áa]rio|^ctn$", "CTN"),
-    (r"(?i)^clt$", "CLT"),
-    (r"(?i)c[óo]digo\s+civil", "CC"),
-    (r"(?i)constitui|^cf", "CF"),
-]
+# Normalização das citações em SQL puro (macros temporárias da conexão).
+MACROS = r"""
+CREATE OR REPLACE TEMP MACRO so_digitos(s) AS regexp_replace(s, '\D', '', 'g');
+CREATE OR REPLACE TEMP MACRO milhar(d) AS
+    reverse(array_to_string(list_transform(range(0, length(d), 3),
+            lambda i: substr(reverse(d), i + 1, 3)), '.'));
+CREATE OR REPLACE TEMP MACRO numero(n) AS milhar(CAST(TRY_CAST(so_digitos(n) AS HUGEINT) AS VARCHAR));
+CREATE OR REPLACE TEMP MACRO ano4(a) AS CASE
+    WHEN coalesce(a, '') = '' THEN ''
+    WHEN length(a) = 4 THEN a
+    WHEN CAST(a AS INTEGER) >= 30 THEN '19' || a ELSE '20' || a END;
+CREATE OR REPLACE TEMP MACRO contexto(antes) AS
+    trim(regexp_replace(regexp_replace(lower(replace(antes, '|', ' ')), '\d', '#', 'g'), '\s+', ' ', 'g'));
+
+-- 'art. 6º, XIV, da Lei nº 7.713/88' -> 'LEI 7.713/1988|6|XIV' (lei|artigo|dispositivo)
+CREATE OR REPLACE TEMP MACRO lei_partes(c) AS regexp_extract(trim(c),
+    '(?i)^art(?:igo)?s?\.?\s*(\d{1,4})\s*[º°o]?(-[A-Z])?(.*?)\s*,?\s*d[aoe]s?\s+(.+)$',
+    ['art', 'suf', 'disp', 'lei']);
+CREATE OR REPLACE TEMP MACRO lei_disp(d) AS regexp_replace(regexp_replace(
+    replace(replace(regexp_replace(
+        array_to_string(list_filter(list_transform(string_split(d, ','), lambda x: trim(x)),
+                                    lambda x: x <> ''), ', '),
+        '(?i)inc(?:iso)?\.?\s*', '', 'g'), 'º', ''), '°', ''),
+    '§\s*', '§ ', 'g'), '\s+$', '');
+CREATE OR REPLACE TEMP MACRO lei_numerada(s) AS CASE WHEN s.num = '' THEN NULL ELSE
+    (CASE WHEN regexp_matches(lower(s.tipo), '^(lei c|lc)') THEN 'LC'
+          WHEN regexp_matches(lower(s.tipo), '^(ec|emenda)') THEN 'EC'
+          WHEN starts_with(lower(s.tipo), 'decreto') THEN 'DECRETO' ELSE 'LEI' END)
+    || ' ' || numero(s.num) || CASE WHEN s.ano = '' THEN '' ELSE '/' || ano4(s.ano) END END;
+CREATE OR REPLACE TEMP MACRO lei_nome(l) AS CASE
+    WHEN regexp_matches(l, '(?i)c[óo]digo\s+de\s+processo\s+civil|^cpc$') THEN 'CPC'
+    WHEN regexp_matches(l, '(?i)c[óo]digo\s+tribut[áa]rio|^ctn$') THEN 'CTN'
+    WHEN regexp_matches(l, '(?i)^clt$') THEN 'CLT'
+    WHEN regexp_matches(l, '(?i)c[óo]digo\s+civil') THEN 'CC'
+    WHEN regexp_matches(l, '(?i)constitui|^cf') THEN 'CF'
+    ELSE lei_numerada(regexp_extract(l,
+        '(?i)(lei\s+complementar|lc|lei|decreto|ec|emenda\s+constitucional)\D*?(\d[\d.]*)(?:/(\d{2,4}))?',
+        ['tipo', 'num', 'ano'])) END;
+CREATE OR REPLACE TEMP MACRO cit_lei(c) AS CASE WHEN lei_partes(c).art = '' THEN NULL ELSE
+    lei_nome(trim(lei_partes(c).lei)) || '|' || CAST(CAST(lei_partes(c).art AS INTEGER) AS VARCHAR)
+    || upper(lei_partes(c).suf) || '|' || lei_disp(lei_partes(c).disp) END;
+
+-- precedente: CNJ em máscara (None se for o próprio processo); REsp/RE etc. sem pontos
+CREATE OR REPLACE TEMP MACRO cnj_mascara(d) AS substr(d, 1, 7) || '-' || substr(d, 8, 2) || '.'
+    || substr(d, 10, 4) || '.' || substr(d, 14, 1) || '.' || substr(d, 15, 2) || '.' || substr(d, 17, 4);
+CREATE OR REPLACE TEMP MACRO prec_partes(c) AS regexp_extract(trim(c),
+    '(?i)^(.*?)(\d[\d.]*)(/[A-Z]{2})?$', ['cl', 'num', 'uf']);
+CREATE OR REPLACE TEMP MACRO cit_prec(c, proprio) AS CASE
+    WHEN regexp_full_match(trim(c), '[\d.\-]+') AND length(so_digitos(c)) = 20 THEN
+        CASE WHEN so_digitos(c) = coalesce(proprio, '') THEN NULL ELSE cnj_mascara(so_digitos(c)) END
+    WHEN prec_partes(c).num = '' THEN NULL
+    ELSE upper(trim(regexp_replace(regexp_replace(prec_partes(c).cl,
+            '(?i)\bn\s*\.?\s*[º°]\.?|\bn\.', ' ', 'g'), '\s+', ' ', 'g')))
+         || ' ' || so_digitos(prec_partes(c).num) || upper(prec_partes(c).uf) END;
+
+-- súmula/tema: 'Tema 1.037 do STJ' -> 'TEMA 1.037/STJ'; sem tribunal, chave própria
+CREATE OR REPLACE TEMP MACRO st_partes(c) AS regexp_extract(rtrim(trim(c), '.'),
+    '(?i)^(?:s[úu]mula(?:\s+vinculante)?|tema(?:\s+repetitivo|\s+de\s+repercuss[ãa]o\s+geral)?)'
+    || '\s*(?:n[º°o.]*\s*)?(\d+(?:\.\d{3})*)\b(?:\s*(?:/|do\b|da\b)\s*(STJ|STF|TST|TJRO)\b)?$',
+    ['num', 'trib']);
+CREATE OR REPLACE TEMP MACRO cit_sumtema(c) AS CASE WHEN st_partes(c).num = '' THEN NULL ELSE
+    (CASE WHEN regexp_matches(lower(trim(c)), '^s[úu]mula\s+vinculante') THEN 'SÚMULA VINCULANTE'
+          WHEN starts_with(lower(trim(c)), 's') THEN 'SÚMULA' ELSE 'TEMA' END)
+    || ' ' || numero(st_partes(c).num)
+    || CASE WHEN st_partes(c).trib = '' THEN '' ELSE '/' || upper(st_partes(c).trib) END END;
+"""
 
 
-def _ano(a: str | None) -> str:
-    if not a:
-        return ""
-    return a if len(a) == 4 else ("19" if int(a) >= 30 else "20") + a
-
-
-def _num(n: str) -> str:
-    n = re.sub(r"\D", "", n)
-    return f"{int(n):,}".replace(",", ".") if n else n
-
-
-def norm_lei(raw: str | None) -> str | None:
-    """'art. 6º, XIV, da Lei nº 7.713/88' -> 'LEI 7.713/1988|6|XIV' (lei|artigo|dispositivo)."""
-    if not raw:
-        return None
-    m = re.match(
-        r"(?i)\s*art(?:igo)?s?\.?\s*(\d{1,4})\s*[º°o]?(-[A-Z])?(.*?)\s*,?\s*d[aoe]s?\s+(.+)$",
-        raw.strip(),
-    )
-    if not m:
-        return None
-    art, suf, disp, lei = m.group(1), (m.group(2) or "").upper(), m.group(3), m.group(4).strip()
-    disp = ", ".join(p.strip() for p in disp.split(",") if p.strip())
-    disp = re.sub(r"(?i)inc(?:iso)?\.?\s*", "", disp).replace("º", "").replace("°", "")
-    disp = re.sub(r"§\s*", "§ ", disp)
-    for pad, nome in _CODIGOS:
-        if re.search(pad, lei):
-            return f"{nome}|{int(art)}{suf}|{disp}"
-    m2 = re.search(
-        r"(?i)(lei\s+complementar|lc|lei|decreto|ec|emenda\s+constitucional)"
-        r"\D*?(\d[\d.]*)(?:/(\d{2,4}))?",
-        lei,
-    )
-    if not m2:
-        return None
-    tipo = m2.group(1).lower()
-    if tipo.startswith(("lei c", "lc")):
-        tipo = "LC"
-    elif tipo.startswith(("ec", "emenda")):
-        tipo = "EC"
-    elif tipo.startswith("decreto"):
-        tipo = "DECRETO"
-    else:
-        tipo = "LEI"
-    ano = _ano(m2.group(3))
-    return f"{tipo} {_num(m2.group(2))}{'/' + ano if ano else ''}|{int(art)}{suf}|{disp}"
-
-
-def norm_prec(raw: str | None, proprio: str | None = "") -> str | None:
-    """CNJ em máscara; REsp/RE etc. em caixa alta e sem pontos; None se for o próprio processo."""
-    if not raw:
-        return None
-    d = re.sub(r"\D", "", raw)
-    if re.fullmatch(r"[\d.\-]+", raw.strip()) and len(d) == 20:
-        if d == (proprio or ""):
-            return None
-        return f"{d[0:7]}-{d[7:9]}.{d[9:13]}.{d[13]}.{d[14:16]}.{d[16:20]}"
-    m = re.match(r"(?i)(.*?)(\d[\d.]*)(/[A-Z]{2})?$", raw.strip())
-    if not m:
-        return None
-    classe = re.sub(r"(?i)\bn\s*\.?\s*[º°]\.?|\bn\.", " ", m.group(1))
-    classe = re.sub(r"\s+", " ", classe).strip().upper()
-    numero = re.sub(r"\D", "", m.group(2))
-    return f"{classe} {numero}{(m.group(3) or '').upper()}"
-
-
-def norm_sumtema(raw: str | None) -> str | None:
-    """'Tema 1.037 do STJ' -> 'TEMA 1.037/STJ'; sem tribunal, mantém chave própria.
-
-    O mesmo número de tema existe no STF e no STJ com assuntos diferentes: o
-    tribunal faz parte da identidade e não pode ser descartado.
-    """
-    if not raw:
-        return None
-    m = _PY["súmula"].fullmatch(raw.strip().rstrip("."))
-    if not m:
-        return None
-    texto = m.group(0).lower()
-    if re.match(r"s[úu]mula\s+vinculante", texto):
-        tipo = "SÚMULA VINCULANTE"
-    elif texto.startswith("s"):
-        tipo = "SÚMULA"
-    else:
-        tipo = "TEMA"
-    chave = f"{tipo} {_num(m.group(1))}"
-    return f"{chave}/{m.group(2).upper()}" if m.group(2) else chave
-
-
-def _contexto(antes: str) -> str:
-    return re.sub(r"\s+", " ", re.sub(r"\d", "#", antes.lower().replace("|", " "))).strip()
-
-
-def ocorrencias_sumtema(texto: str | None) -> list[str]:
-    """Todas as menções a súmula/tema, inclusive duas no mesmo parágrafo, com contexto local."""
-    texto = texto or ""
-    return [
-        f"{norm_sumtema(m.group(0))}|||{_contexto(texto[max(0, m.start() - 80) : m.start()])}|1"
-        for m in _PY["súmula"].finditer(texto)
-    ]
-
-
-def ocorrencia(tipo: str, trecho: str | None, proprio: str | None) -> str | None:
-    """'alvo|artigo|dispositivo|contexto|válida' de um trecho (≤120 car. de contexto + citação).
-
-    O contexto vem mascarado (dígitos viram #) para reconhecer frase de modelo repetida.
-    """
-    achados = list(_PY[tipo].finditer(trecho or ""))
-    if not achados:
-        return None
-    cit = achados[-1]
-    antes = (trecho or "")[: cit.start()]
-    ctx = _contexto(antes[-80:])
-    valida = "1"
-    if tipo == "lei":
-        n = norm_lei(cit.group(0))
-    elif tipo == "precedente":
-        n = norm_prec(cit.group(0), proprio)
-        if n and re.match(r"\d{7}-", n):
-            perto = antes[-120:]
-            if _PISTA_ORIGEM.search(perto[-60:]) or not _PISTA_PRECEDENTE.search(perto):
-                valida = "0"
-        n = n and f"{n}||"
-    else:
-        n = norm_sumtema(cit.group(0))
-        n = n and f"{n}||"
-    return n and f"{n}|{ctx}|{valida}"
+def macros(con: duckdb.DuckDBPyConnection) -> None:
+    """Registra as macros de normalização (temporárias: valem também em conexão read-only)."""
+    con.execute(MACROS)
 
 
 def _sql(s: str) -> str:
@@ -255,58 +190,56 @@ def montar_etiquetas(con: duckdb.DuckDBPyConnection, tpu: dict[str, str]) -> Non
         FROM b LEFT JOIN tpu ON tpu.cd = b.assunto_cd""")
 
 
+def _extrair(fonte: str, coluna: str) -> str:
+    """Ocorrências (id, nr_processo, tipo, alvo, artigo, dispositivo, ctx, valida) em SQL."""
+    norma = {
+        "lei": "cit_lei(cit)",
+        "precedente": "cit_prec(cit, nr_processo)",
+        "súmula": "cit_sumtema(cit)",
+    }
+    partes = []
+    for tipo, nucleo in NUCLEOS.items():
+        # Prefixo preguiçoso: o guloso engoliria a citação anterior do mesmo trecho.
+        padrao = _sql(r"(?i).{0,120}?(?:" + nucleo + ")")
+        fim = _sql(r"(?i)(?:" + nucleo + ")$")
+        partes.append(f"""SELECT id, nr_processo, '{tipo}' AS t, cit,
+                left(m, length(m) - length(cit)) antes, {norma[tipo]} n
+            FROM (SELECT id, nr_processo, m, regexp_extract(m, {fim}) cit
+                  FROM (SELECT id, nr_processo, unnest(regexp_extract_all({coluna}, {padrao})) m
+                        FROM {fonte}))""")
+    return f"""SELECT id, nr_processo,
+            CASE WHEN t = 'súmula' AND starts_with(n, 'TEMA') THEN 'tema' ELSE t END AS tipo,
+            split_part(n, '|', 1) alvo,
+            CASE WHEN t = 'lei' THEN split_part(n, '|', 2) ELSE '' END artigo,
+            CASE WHEN t = 'lei' THEN split_part(n, '|', 3) ELSE '' END dispositivo,
+            contexto(right(antes, 80)) ctx,
+            CASE WHEN t = 'precedente' AND regexp_matches(n, '^[0-9]{{7}}-')
+                 THEN NOT regexp_matches(right(antes, 60), {_sql(_PISTA_ORIGEM)})
+                      AND regexp_matches(right(antes, 120), {_sql(_PISTA_PRECEDENTE)})
+                 ELSE TRUE END AS valida
+        FROM ({" UNION ALL ".join(partes)}) WHERE n IS NOT NULL"""
+
+
 def montar_citacoes(con: duckdb.DuckDBPyConnection) -> int:
     """Cria `cit(id, nr_processo, tipo, alvo, artigo, dispositivo, peso)` a partir de `docs`."""
-    from duckdb import list_type as duckdb_list_type  # noqa: PLC0415
-
-    try:
-        from duckdb.sqltypes import VARCHAR  # noqa: PLC0415
-    except ImportError:  # DuckDB < 1.4
-        from duckdb.typing import VARCHAR  # noqa: PLC0415
-
-    con.create_function(
-        "ocorrencia", ocorrencia, [VARCHAR, VARCHAR, VARCHAR], VARCHAR, null_handling="special"
-    )
-    con.create_function(
-        "ocorrencias_sumtema", ocorrencias_sumtema, [VARCHAR], duckdb_list_type(VARCHAR)
-    )
-
-    def extrair(fonte: str, coluna: str) -> str:
-        partes = []
-        for tipo, nucleo in NUCLEOS.items():
-            if tipo == "súmula":
-                filtro = f" WHERE regexp_matches({coluna}, {_sql('(?i)' + nucleo)})"
-                partes.append(
-                    f"SELECT id, nr_processo, '{tipo}' AS t, unnest(ocorrencias_sumtema({coluna})) r "
-                    f"FROM {fonte}{filtro}"
-                )
-                continue
-            padrao = _sql(r"(?i).{0,120}(?:" + nucleo + ")")
-            partes.append(f"""SELECT id, nr_processo, '{tipo}' AS t, ocorrencia('{tipo}', m, nr_processo) r
-                FROM (SELECT id, nr_processo, unnest(regexp_extract_all({coluna}, {padrao})) m
-                      FROM {fonte})""")
-        return " UNION ALL ".join(partes)
-
-    con.execute(f"""CREATE TEMP TABLE oc AS SELECT id, nr_processo,
-            CASE WHEN t = 'súmula' AND split_part(r, '|', 1) LIKE 'TEMA%' THEN 'tema' ELSE t END AS tipo,
-            split_part(r, '|', 1) alvo, split_part(r, '|', 2) artigo, split_part(r, '|', 3) dispositivo,
-            split_part(r, '|', 4) ctx, split_part(r, '|', 5) = '1' AS valida
-        FROM ({extrair("docs", "texto")}) WHERE r IS NOT NULL""")
+    macros(con)
+    con.execute(f"CREATE TEMP TABLE oc AS {_extrair('docs', 'texto')}")
     # A identidade completa também vale para o peso da seção curada.
     fonte_sec = (
         f"(SELECT id, nr_processo, regexp_extract(texto, {_sql(SECAO)}) sec "
         "FROM docs WHERE texto ILIKE '%relevante% citad%')"
     )
-    con.execute(f"""CREATE TEMP TABLE cur AS SELECT DISTINCT id, split_part(r, '|', 1) alvo,
-            split_part(r, '|', 2) artigo FROM ({extrair(fonte_sec, "sec")}) WHERE r IS NOT NULL""")
+    con.execute(
+        f"CREATE TEMP TABLE cur AS SELECT DISTINCT id, alvo, artigo FROM ({_extrair(fonte_sec, 'sec')})"
+    )
     con.execute(f"""CREATE TEMP TABLE modelo AS SELECT ctx FROM oc WHERE length(ctx) >= 40
         GROUP BY ctx HAVING count(DISTINCT id) >= {LIMIAR_MODELO}""")
     con.execute("""CREATE TABLE cit AS
         SELECT o.id, any_value(o.nr_processo) nr_processo, o.tipo, o.alvo, o.artigo,
                coalesce(mode(nullif(o.dispositivo, '')), '') dispositivo,
-               CASE WHEN bool_or(c.id IS NOT NULL) THEN 3.0
-                    WHEN bool_or(o.valida AND (m.ctx IS NULL OR o.tipo = 'precedente')) THEN 1.0
-                    WHEN bool_or(o.valida) THEN 0.25 ELSE 0.0 END AS peso
+               (CASE WHEN bool_or(c.id IS NOT NULL) THEN 3
+                    WHEN bool_or(o.valida AND (m.ctx IS NULL OR o.tipo = 'precedente')) THEN 1
+                    WHEN bool_or(o.valida) THEN 0.25 ELSE 0 END)::DOUBLE AS peso
         FROM oc o LEFT JOIN modelo m ON m.ctx = o.ctx
              LEFT JOIN cur c ON c.id = o.id AND c.alvo = o.alvo AND c.artigo = o.artigo
         GROUP BY o.id, o.tipo, o.alvo, o.artigo""")

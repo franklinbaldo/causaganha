@@ -5,13 +5,26 @@ from __future__ import annotations
 import duckdb
 import pytest
 
-from causaganha.indice_teor.extracao import (
-    montar_citacoes,
-    norm_lei,
-    norm_prec,
-    norm_sumtema,
-    ocorrencia,
-)
+from causaganha.indice_teor.extracao import macros, montar_citacoes
+
+
+@pytest.fixture(scope="module")
+def con() -> duckdb.DuckDBPyConnection:
+    c = duckdb.connect()
+    macros(c)
+    return c
+
+
+def _um(con: duckdb.DuckDBPyConnection, expr: str, *args: object) -> object:
+    return con.execute(f"SELECT {expr}", list(args)).fetchone()[0]
+
+
+def _citacoes(textos: list[tuple[str, str, str]]) -> duckdb.DuckDBPyConnection:
+    c = duckdb.connect()
+    c.execute("CREATE TABLE docs (id VARCHAR, nr_processo VARCHAR, texto VARCHAR)")
+    c.executemany("INSERT INTO docs VALUES (?, ?, ?)", textos)
+    montar_citacoes(c)
+    return c
 
 
 @pytest.mark.parametrize(
@@ -26,8 +39,8 @@ from causaganha.indice_teor.extracao import (
         ("art. 20 da Lei Complementar nº 432/2008", "LC 432/2008|20|"),
     ],
 )
-def test_norm_lei(bruto: str, esperado: str) -> None:
-    assert norm_lei(bruto) == esperado
+def test_norm_lei(con: duckdb.DuckDBPyConnection, bruto: str, esperado: str) -> None:
+    assert _um(con, "cit_lei(?)", bruto) == esperado
 
 
 @pytest.mark.parametrize(
@@ -39,12 +52,12 @@ def test_norm_lei(bruto: str, esperado: str) -> None:
         ("7004456-23.2021.822.0009", "7004456-23.2021.8.22.0009"),
     ],
 )
-def test_norm_prec(bruto: str, esperado: str) -> None:
-    assert norm_prec(bruto) == esperado
+def test_norm_prec(con: duckdb.DuckDBPyConnection, bruto: str, esperado: str) -> None:
+    assert _um(con, "cit_prec(?, NULL)", bruto) == esperado
 
 
-def test_norm_prec_ignora_o_proprio_processo() -> None:
-    assert norm_prec("7004456-23.2021.8.22.0009", "70044562320218220009") is None
+def test_norm_prec_ignora_o_proprio_processo(con: duckdb.DuckDBPyConnection) -> None:
+    assert _um(con, "cit_prec(?, ?)", "7004456-23.2021.8.22.0009", "70044562320218220009") is None
 
 
 @pytest.mark.parametrize(
@@ -58,21 +71,30 @@ def test_norm_prec_ignora_o_proprio_processo() -> None:
         ("Tema 1.037 do STF", "TEMA 1.037/STF"),
     ],
 )
-def test_norm_sumtema(bruto: str, esperado: str) -> None:
-    assert norm_sumtema(bruto) == esperado
+def test_norm_sumtema(con: duckdb.DuckDBPyConnection, bruto: str, esperado: str) -> None:
+    assert _um(con, "cit_sumtema(?)", bruto) == esperado
 
 
 def test_cnj_em_contexto_de_origem_nao_vale_como_precedente() -> None:
-    r = ocorrencia("precedente", "Processo de origem nº 7004456-23.2021.8.22.0009", "")
-    assert r is not None
-    assert r.endswith("|0")
+    c = _citacoes([("a", "1", "Processo de origem nº 7004456-23.2021.8.22.0009.")])
+    assert c.execute("SELECT alvo, peso FROM cit").fetchall() == [
+        ("7004456-23.2021.8.22.0009", 0.0)
+    ]
 
 
 def test_cnj_citado_como_acordao_vale() -> None:
-    trecho = "conforme decidiu este Tribunal na Apelação Cível n. 7004456-23.2021.8.22.0009"
-    r = ocorrencia("precedente", trecho, "")
-    assert r is not None
-    assert r.endswith("|1")
+    trecho = "conforme decidiu este Tribunal na Apelação Cível n. 7004456-23.2021.8.22.0009."
+    c = _citacoes([("a", "1", trecho)])
+    assert c.execute("SELECT alvo, peso FROM cit").fetchall() == [
+        ("7004456-23.2021.8.22.0009", 1.0)
+    ]
+
+
+def test_duas_citacoes_no_mesmo_trecho_e_tribunais_separados() -> None:
+    texto = "Tema 1037 do STJ. Jurisprudência relevante citada: Tema 1.037 do STF."
+    c = _citacoes([("d", "1", texto)])
+    linhas = c.execute("SELECT alvo, peso FROM cit ORDER BY alvo").fetchall()
+    assert linhas == [("TEMA 1.037/STF", 3.0), ("TEMA 1.037/STJ", 1.0)]
 
 
 def test_peso_da_secao_curada_e_da_fundamentacao() -> None:
