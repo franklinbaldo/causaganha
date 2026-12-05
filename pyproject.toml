@@ -94,6 +94,7 @@ include = ["*"]
 
 [tool.setuptools.package-data]
 "*" = ["py.typed"]
+"causaganha.indice_teor" = ["*.json.gz"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

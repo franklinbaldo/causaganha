@@ -65,6 +65,19 @@ jobs:
           sudo chown "$USER" /mnt/indice
           df -h / /mnt
 
+      # O Internet Archive serve o textos.parquet do DJEN (~1,1 GB) a ~140 KB/s
+      # para o runner: a primeira execução gastou 2h13 só nele. O cache guarda
+      # as fontes; `_baixar` só rebaixa o arquivo cujo tamanho mudou.
+      - name: Restaurar fontes
+        uses: actions/cache/restore@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5
+        with:
+          path: |
+            /mnt/indice/tjro-juris-*
+            /mnt/indice/djen-tjro-*
+            /mnt/indice/tpu-assuntos.json
+          key: indice-teor-fontes-${{ github.run_id }}
+          restore-keys: indice-teor-fontes-
+
       - name: Montar (e publicar)
         env:
           # Entradas do dispatch como variáveis de ambiente, nunca interpoladas
@@ -85,3 +98,13 @@ jobs:
           if [ "$PUBLICAR" = "true" ]; then args+=(--publicar); fi
           uv run indice-teor construir "${args[@]}"
           df -h /mnt
+
+      - name: Salvar fontes
+        if: always()
+        uses: actions/cache/save@668228422ae6a00e4ad889ee87cd7109ec5666a7 # v5
+        with:
+          path: |
+            /mnt/indice/tjro-juris-*
+            /mnt/indice/djen-tjro-*
+            /mnt/indice/tpu-assuntos.json
+          key: indice-teor-fontes-${{ github.run_id }}

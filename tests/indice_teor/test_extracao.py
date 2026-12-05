@@ -120,3 +120,22 @@ def test_peso_da_secao_curada_e_da_fundamentacao() -> None:
     )
     assert float(pesos["a"]) == 1.0
     assert float(pesos["b"]) == 3.0
+
+
+def test_tpu_empacotada_quando_o_gateway_recusa(tmp_path, monkeypatch) -> None:
+    import httpx
+
+    from causaganha.indice_teor import construir
+    from causaganha.indice_teor.extracao import tpu_caminhos
+
+    def recusa(*_args: object) -> None:
+        raise httpx.HTTPStatusError(
+            "403", request=httpx.Request("GET", "x"), response=httpx.Response(403)
+        )
+
+    monkeypatch.setattr(construir, "_baixar", recusa)
+    destino = tmp_path / "tpu-assuntos.json"
+    construir.baixar_tpu(destino)
+    caminhos = tpu_caminhos(destino)
+    assert len(caminhos) > 5000
+    assert any(" > " in c for c in caminhos.values())

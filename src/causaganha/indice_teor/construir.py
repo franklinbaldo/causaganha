@@ -16,10 +16,11 @@ Decisões medidas (#1733, 04/12/2026):
 
 from __future__ import annotations
 
+import gzip
 import shutil
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import duckdb
 import httpx
@@ -28,13 +29,10 @@ import structlog
 from causaganha.indice_teor.extracao import TPU_URL, montar_citacoes, montar_etiquetas, tpu_caminhos
 
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
-
 log = structlog.get_logger()
 
 IA = "https://archive.org"
+TPU_EMPACOTADA = "tpu-assuntos.json.gz"
 _UA = {"User-Agent": "causaganha indice-teor"}
 
 
@@ -70,6 +68,7 @@ def baixar_fontes(
     pasta: Path, anos_juris: list[int], anos_djen: list[int], paralelo: int = 4
 ) -> tuple[list[Path], list[tuple[int, Path, Path]]]:
     """Baixa os Parquets do JURIS (tjro-juris-{ano}) e do DJEN (djen-tjro-{ano})."""
+    baixar_tpu(pasta / "tpu-assuntos.json")
     tarefas = []
     for ano in anos_juris:
         item = f"tjro-juris-{ano}"
@@ -95,10 +94,23 @@ def baixar_fontes(
         for ano in anos_djen
         if (pasta / f"djen-tjro-{ano}" / "textos.parquet").exists()
     ]
-    tpu = pasta / "tpu-assuntos.json"
-    if not tpu.exists():
-        _baixar(TPU_URL, tpu, 0)
     return juris, djen
+
+
+def baixar_tpu(destino: Path) -> None:
+    """Baixa a TPU antes dos Parquets, para falhar cedo; sem acesso, usa a cópia empacotada.
+
+    O gateway do PJe responde 403 aos runners do GitHub (bloqueio por IP, e o
+    relay do projeto só encaminha stj/tjro/tse). A cópia ``tpu-assuntos.json.gz``
+    guarda só código, pai e nome: o suficiente para o caminho hierárquico.
+    """
+    if destino.exists():
+        return
+    try:
+        _baixar(TPU_URL, destino, 0)
+    except httpx.HTTPError as erro:
+        log.warning("indice_teor_tpu_empacotada", erro=str(erro))
+        destino.write_bytes(gzip.decompress((Path(__file__).parent / TPU_EMPACOTADA).read_bytes()))
 
 
 def construir(pasta: Path, saida: Path, anos_juris: list[int], anos_djen: list[int]) -> dict:
