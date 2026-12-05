@@ -50,10 +50,12 @@ def test_norm_prec_ignora_o_proprio_processo() -> None:
 @pytest.mark.parametrize(
     ("bruto", "esperado"),
     [
-        ("Súmula 598/STJ", "SÚMULA 598|STJ"),
-        ("Súmula n. 447 do STJ", "SÚMULA 447|STJ"),
-        ("Tema Repetitivo 1.037", "TEMA 1.037|"),
-        ("Súmula Vinculante 13", "SÚMULA VINCULANTE 13|"),
+        ("Súmula 598/STJ", "SÚMULA 598/STJ"),
+        ("Súmula n. 447 do STJ", "SÚMULA 447/STJ"),
+        ("Tema Repetitivo 1.037", "TEMA 1.037"),
+        ("Súmula Vinculante 13", "SÚMULA VINCULANTE 13"),
+        ("Tema 1.037 do STJ", "TEMA 1.037/STJ"),
+        ("Tema 1.037 do STF", "TEMA 1.037/STF"),
     ],
 )
 def test_norm_sumtema(bruto: str, esperado: str) -> None:

@@ -58,7 +58,8 @@ PREC = (
 )
 SUMTEMA = (
     r"\b(?:s[úu]mula(?:\s+vinculante)?|tema(?:\s+repetitivo|\s+de\s+repercuss[ãa]o\s+geral)?)"
-    r"\s*(?:n[º°o.]*\s*)?\d[\d.]*(?:\s*(?:/|do|da)\s*(?:STJ|STF|TST|TJRO))?"
+    r"\s*(?:n[º°o.]*\s*)?(\d+(?:\.\d{3})*)\b"
+    r"(?:\s*(?:/|do\b|da\b)\s*(STJ|STF|TST|TJRO)\b)?"
 )
 NUCLEOS = {"lei": LEI, "precedente": PREC, "súmula": SUMTEMA}
 _PY = {t: re.compile(p, re.IGNORECASE) for t, p in NUCLEOS.items()}
@@ -149,21 +150,38 @@ def norm_prec(raw: str | None, proprio: str | None = "") -> str | None:
 
 
 def norm_sumtema(raw: str | None) -> str | None:
-    """'Súmula n. 598 do STJ' -> 'SÚMULA 598|STJ': o número agrupa, o tribunal fica à parte."""
+    """'Tema 1.037 do STJ' -> 'TEMA 1.037/STJ'; sem tribunal, mantém chave própria.
+
+    O mesmo número de tema existe no STF e no STJ com assuntos diferentes: o
+    tribunal faz parte da identidade e não pode ser descartado.
+    """
     if not raw:
         return None
-    m = re.match(
-        r"(?i)\s*(s[úu]mula(?:\s+vinculante)?|tema)\D*?(\d[\d.]*)(?:\s*(?:/|do|da)\s*(\w+))?", raw
-    )
+    m = _PY["súmula"].fullmatch(raw.strip().rstrip("."))
     if not m:
         return None
-    if "vinc" in m.group(1).lower():
+    texto = m.group(0).lower()
+    if re.match(r"s[úu]mula\s+vinculante", texto):
         tipo = "SÚMULA VINCULANTE"
-    elif m.group(1).lower().startswith("s"):
+    elif texto.startswith("s"):
         tipo = "SÚMULA"
     else:
         tipo = "TEMA"
-    return f"{tipo} {_num(m.group(2))}|{(m.group(3) or '').upper()}"
+    chave = f"{tipo} {_num(m.group(1))}"
+    return f"{chave}/{m.group(2).upper()}" if m.group(2) else chave
+
+
+def _contexto(antes: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"\d", "#", antes.lower().replace("|", " "))).strip()
+
+
+def ocorrencias_sumtema(texto: str | None) -> list[str]:
+    """Todas as menções a súmula/tema, inclusive duas no mesmo parágrafo, com contexto local."""
+    texto = texto or ""
+    return [
+        f"{norm_sumtema(m.group(0))}|||{_contexto(texto[max(0, m.start() - 80) : m.start()])}|1"
+        for m in _PY["súmula"].finditer(texto)
+    ]
 
 
 def ocorrencia(tipo: str, trecho: str | None, proprio: str | None) -> str | None:
@@ -176,7 +194,7 @@ def ocorrencia(tipo: str, trecho: str | None, proprio: str | None) -> str | None
         return None
     cit = achados[-1]
     antes = (trecho or "")[: cit.start()]
-    ctx = re.sub(r"\s+", " ", re.sub(r"\d", "#", antes[-80:].lower())).strip()
+    ctx = _contexto(antes[-80:])
     valida = "1"
     if tipo == "lei":
         n = norm_lei(cit.group(0))
@@ -189,7 +207,7 @@ def ocorrencia(tipo: str, trecho: str | None, proprio: str | None) -> str | None
         n = n and f"{n}||"
     else:
         n = norm_sumtema(cit.group(0))
-        n = n and f"{n.split('|')[0]}||{n.split('|')[1]}"
+        n = n and f"{n}||"
     return n and f"{n}|{ctx}|{valida}"
 
 
@@ -239,6 +257,8 @@ def montar_etiquetas(con: duckdb.DuckDBPyConnection, tpu: dict[str, str]) -> Non
 
 def montar_citacoes(con: duckdb.DuckDBPyConnection) -> int:
     """Cria `cit(id, nr_processo, tipo, alvo, artigo, dispositivo, peso)` a partir de `docs`."""
+    from duckdb import list_type as duckdb_list_type  # noqa: PLC0415
+
     try:
         from duckdb.sqltypes import VARCHAR  # noqa: PLC0415
     except ImportError:  # DuckDB < 1.4
@@ -247,28 +267,38 @@ def montar_citacoes(con: duckdb.DuckDBPyConnection) -> int:
     con.create_function(
         "ocorrencia", ocorrencia, [VARCHAR, VARCHAR, VARCHAR], VARCHAR, null_handling="special"
     )
-    partes = []
-    for tipo, nucleo in NUCLEOS.items():
-        padrao = _sql(r"(?i).{0,120}(?:" + nucleo + ")")
-        partes.append(f"""SELECT id, nr_processo, '{tipo}' AS t, ocorrencia('{tipo}', m, nr_processo) r
-            FROM (SELECT id, nr_processo, unnest(regexp_extract_all(texto, {padrao})) m FROM docs)""")
+    con.create_function(
+        "ocorrencias_sumtema", ocorrencias_sumtema, [VARCHAR], duckdb_list_type(VARCHAR)
+    )
+
+    def extrair(fonte: str, coluna: str) -> str:
+        partes = []
+        for tipo, nucleo in NUCLEOS.items():
+            if tipo == "súmula":
+                filtro = f" WHERE regexp_matches({coluna}, {_sql('(?i)' + nucleo)})"
+                partes.append(
+                    f"SELECT id, nr_processo, '{tipo}' AS t, unnest(ocorrencias_sumtema({coluna})) r "
+                    f"FROM {fonte}{filtro}"
+                )
+                continue
+            padrao = _sql(r"(?i).{0,120}(?:" + nucleo + ")")
+            partes.append(f"""SELECT id, nr_processo, '{tipo}' AS t, ocorrencia('{tipo}', m, nr_processo) r
+                FROM (SELECT id, nr_processo, unnest(regexp_extract_all({coluna}, {padrao})) m
+                      FROM {fonte})""")
+        return " UNION ALL ".join(partes)
+
     con.execute(f"""CREATE TEMP TABLE oc AS SELECT id, nr_processo,
             CASE WHEN t = 'súmula' AND split_part(r, '|', 1) LIKE 'TEMA%' THEN 'tema' ELSE t END AS tipo,
             split_part(r, '|', 1) alvo, split_part(r, '|', 2) artigo, split_part(r, '|', 3) dispositivo,
             split_part(r, '|', 4) ctx, split_part(r, '|', 5) = '1' AS valida
-        FROM ({" UNION ALL ".join(partes)}) WHERE r IS NOT NULL""")
-    secao = (
-        f"FROM (SELECT id, nr_processo, regexp_extract(texto, {_sql(SECAO)}) sec "
-        "FROM docs WHERE texto ILIKE '%relevante% citad%'))"
+        FROM ({extrair("docs", "texto")}) WHERE r IS NOT NULL""")
+    # A identidade completa também vale para o peso da seção curada.
+    fonte_sec = (
+        f"(SELECT id, nr_processo, regexp_extract(texto, {_sql(SECAO)}) sec "
+        "FROM docs WHERE texto ILIKE '%relevante% citad%')"
     )
-    partes_sec = [
-        p.replace("unnest(regexp_extract_all(texto,", "unnest(regexp_extract_all(sec,").replace(
-            "FROM docs)", secao
-        )
-        for p in partes
-    ]
     con.execute(f"""CREATE TEMP TABLE cur AS SELECT DISTINCT id, split_part(r, '|', 1) alvo,
-            split_part(r, '|', 2) artigo FROM ({" UNION ALL ".join(partes_sec)}) WHERE r IS NOT NULL""")
+            split_part(r, '|', 2) artigo FROM ({extrair(fonte_sec, "sec")}) WHERE r IS NOT NULL""")
     con.execute(f"""CREATE TEMP TABLE modelo AS SELECT ctx FROM oc WHERE length(ctx) >= 40
         GROUP BY ctx HAVING count(DISTINCT id) >= {LIMIAR_MODELO}""")
     con.execute("""CREATE TABLE cit AS
@@ -282,6 +312,7 @@ def montar_citacoes(con: duckdb.DuckDBPyConnection) -> int:
         GROUP BY o.id, o.tipo, o.alvo, o.artigo""")
     completar_anos(con)
     con.execute("CREATE INDEX cit_alvo ON cit (alvo)")
+    con.execute("CREATE TABLE cit_identidade_v2 AS SELECT TRUE AS ativa")
     return con.execute("SELECT count(*) FROM cit").fetchone()[0]
 
 
