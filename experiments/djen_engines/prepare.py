@@ -43,9 +43,9 @@ def prepare(work: Path) -> None:
                 [month],
             )
             con.execute(
-                """COPY (SELECT gid, tokens FROM corpus WHERE month=? ORDER BY gid)
-                TO ? (FORMAT CSV, DELIMITER '\t', HEADER FALSE, NULL '')""",
-                [month, str(work / f"{month}.tsv")],
+                """COPY (SELECT gid, tokens FROM corpus WHERE month=$period ORDER BY gid)
+                TO $destination (FORMAT CSV, DELIMITER '\t', HEADER FALSE, NULL '')""",
+                {"period": month, "destination": str(work / f"{month}.tsv")},
             )
             con.execute(
                 """COPY (SELECT ('0x' || left(b.digest, 15))::BIGINT gid, b.digest, p.* EXCLUDE(id)
