@@ -146,6 +146,18 @@ def macros(con: duckdb.DuckDBPyConnection) -> None:
     con.execute(MACROS)
 
 
+def montar_fts(con: duckdb.DuckDBPyConnection, *, coluna: str = "texto") -> None:
+    """Index the selected body column in docs with the TJRO search analyzer."""
+    if coluna not in {"texto", "body"}:
+        msg = "Coluna de teor inesperada"
+        raise ValueError(msg)
+    con.execute("INSTALL fts; LOAD fts")
+    con.execute(
+        f"PRAGMA create_fts_index('docs', 'id', '{coluna}', stemmer='portuguese', "
+        "stopwords='none', strip_accents=1, lower=1, overwrite=1)"
+    )
+
+
 def _sql(s: str) -> str:
     return "'" + s.replace("'", "''") + "'"
 

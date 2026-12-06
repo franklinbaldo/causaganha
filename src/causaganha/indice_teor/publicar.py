@@ -63,7 +63,9 @@ def _retentavel(exc: BaseException) -> bool:
     retry=retry_if_exception(_retentavel),
     reraise=True,
 )
-def enviar(arquivo: Path, nome_remoto: str, item: str = ITEM) -> None:
+def enviar(
+    arquivo: Path, nome_remoto: str, item: str = ITEM, *, metadata: dict[str, str] | None = None
+) -> None:
     """PUT S3 do arquivo no item, em streaming (Content-Length pelo tamanho do arquivo)."""
     auth = ia_s3.get_ia_s3_auth()
     if not auth:
@@ -75,7 +77,7 @@ def enviar(arquivo: Path, nome_remoto: str, item: str = ITEM) -> None:
         "Content-Length": str(arquivo.stat().st_size),
         "x-archive-auto-make-bucket": "1",
         "x-archive-keep-old-version": "0",
-        **{f"x-archive-meta-{k}": ia_s3.meta_value(v) for k, v in _METADADOS.items()},
+        **{f"x-archive-meta-{k}": ia_s3.meta_value(v) for k, v in (metadata or _METADADOS).items()},
     }
     with arquivo.open("rb") as f:
         resp = httpx.put(
