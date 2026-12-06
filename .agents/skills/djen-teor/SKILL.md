@@ -12,7 +12,7 @@ para obter o endereço da rodada validada.
 A implementação e os artefatos são independentes do site.
 
 ```sh
-ROOT=https://archive.org/download/causaganha-djen-tjro-2026-11-47659761897-1
+ROOT=https://archive.org/download/causaganha-djen-tjro-2026-11-47661032474-1/indice.zip
 curl -fLsS "$ROOT/coverage.json"
 uv run python -m causaganha.indice_teor.piloto_djen --root "$ROOT" coverage
 ```

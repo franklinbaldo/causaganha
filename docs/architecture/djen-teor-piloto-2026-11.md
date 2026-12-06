@@ -5,7 +5,8 @@ reproduzir as consultas. O navegador pode consumir o mesmo manifesto, os
 mesmos Parquets e os mesmos ponteiros. O piloto usa um cliente Python com
 DuckDB 1.5.5 e acesso direto ao Internet Archive.
 
-[Manifesto público da rodada verificada](https://archive.org/download/causaganha-djen-tjro-2026-11-47659761897-1/coverage.json).
+[Manifesto público dentro do ZIP](https://archive.org/download/causaganha-djen-tjro-2026-11-47661032474-1/indice.zip/coverage.json) ·
+[Manifesto da rodada com arquivos separados](https://archive.org/download/causaganha-djen-tjro-2026-11-47659761897-1/coverage.json).
 
 ## Cobertura
 
@@ -74,6 +75,9 @@ PUTs antecedeu a disponibilidade integral no GET público. Após o fim
 do workflow, o inventário ainda listava 53 arquivos sem o manifesto.
 Na leitura posterior, o manifesto e os 67 Parquets listados estavam
 disponíveis no inventário, com os tamanhos esperados.
+No ensaio seguinte, a mesma busca usou o manifesto e os membros do
+ZIP público de 213.900.783 bytes. Os 20 resultados coincidiram com
+a consulta local, sem baixar o ZIP inteiro.
 
 ## Tarefa A — cinco publicações sobre execução fiscal
 
@@ -99,6 +103,8 @@ extinção do crédito em virtude da prescrição intercorrente.
 | Busca nos segmentos diários locais | 0,427 s | 0 | 0 |
 | Busca da skill pelo manifesto público, cache frio | 12,595 s | 12 | 16.326.037 |
 | Busca da skill pelo manifesto público, cache quente | 0,808 s | 0 | 0 |
+| Busca da skill pelos membros do ZIP público, cache frio | 11,300 s | 12 | 16.314.208 |
+| Busca da skill pelos membros do ZIP público, cache quente | 0,817 s | 0 | 0 |
 | Busca remota, cache frio, com o inventário do Archive | 9,452 s | 11 | 16.326.681 |
 | Busca remota, cache quente, com inventário e blocos locais | 0,266 s | 0 | 0 |
 | Abrir o original 795326538 no Archive | 9,060 s | 2 | 5.447.553 |
@@ -178,5 +184,7 @@ DuckDB conferiu remotamente os esquemas dos dois Parquets anuais. A
 chave de junção é `VARCHAR` dos dois lados, e a data da comunicação é
 `DATE`. No teste de uma faixa de um byte do Parquet publicado, o
 Archive retornou `206`, sem `Access-Control-Allow-Origin` para a origem
-do Pages. Um cliente de navegador precisa testar a leitura dos membros
-do ZIP ou usar a origem de leitura já empregada pelo CausaGanha.
+do Pages. O GET do mesmo bloco como membro do ZIP retornou `302 → 200`
+com `Access-Control-Allow-Origin: https://franklinbaldo.github.io` na
+resposta final. A verificação usou HTTP com cabeçalho de origem, sem
+executar o fluxo de busca em um navegador.
