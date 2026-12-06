@@ -5,6 +5,8 @@ reproduzir as consultas. O navegador pode consumir o mesmo manifesto, os
 mesmos Parquets e os mesmos ponteiros. O piloto usa um cliente Python com
 DuckDB 1.5.5 e acesso direto ao Internet Archive.
 
+[Manifesto público da rodada verificada](https://archive.org/download/causaganha-djen-tjro-2026-11-47659761897-1/coverage.json).
+
 ## Cobertura
 
 Os 21 ZIPs publicados no item `djen-tjro-2026` somaram 157.865.103 bytes.
@@ -70,6 +72,8 @@ o acesso seletivo do Archive, e verifica cada bloco contra o manifesto.
 O primeiro ensaio enviou objetos separados. A aceitação de todos os
 PUTs antecedeu a disponibilidade integral no GET público. Após o fim
 do workflow, o inventário ainda listava 53 arquivos sem o manifesto.
+Na leitura posterior, o manifesto e os 67 Parquets listados estavam
+disponíveis no inventário, com os tamanhos esperados.
 
 ## Tarefa A — cinco publicações sobre execução fiscal
 
@@ -93,22 +97,34 @@ extinção do crédito em virtude da prescrição intercorrente.
 |---|---:|---:|---:|
 | Busca no Parquet mensal local | 0,305 s | 0 | 0 |
 | Busca nos segmentos diários locais | 0,427 s | 0 | 0 |
+| Busca da skill pelo manifesto público, cache frio | 12,595 s | 12 | 16.326.037 |
+| Busca da skill pelo manifesto público, cache quente | 0,808 s | 0 | 0 |
 | Busca remota, cache frio, com o inventário do Archive | 9,452 s | 11 | 16.326.681 |
 | Busca remota, cache quente, com inventário e blocos locais | 0,266 s | 0 | 0 |
 | Abrir o original 795326538 no Archive | 9,060 s | 2 | 5.447.553 |
 
 As requisições do CLI contam o GET inicial e os redirecionamentos. A
-contagem de bytes mede o corpo recebido pelo agente, sem cabeçalhos. A
-estimativa do primeiro acesso à consulta lexical é 16.336.010 bytes dos
-blocos selecionados, das tabelas auxiliares e do manifesto.
+contagem de bytes mede o corpo recebido pelo agente, sem cabeçalhos.
+O primeiro acesso baixou três blocos de termos, as duas tabelas
+auxiliares e o manifesto. O cliente conferiu os SHA-256. Os 20
+resultados, os escores e os ponteiros coincidiram com a consulta local.
 O ensaio remoto com o inventário verificou o SHA-1 de cada objeto
 baixado e usou a mesma função de busca da skill. Os 20 resultados,
 os escores e os ponteiros coincidiram com a consulta local.
+
+DuckDB com `httpfs` também executou a mesma consulta diretamente sobre
+os Parquets do Archive e devolveu os mesmos 20 resultados em 18,712 s.
+Esse ensaio mediu tempo de consulta, sem instrumentar bytes e
+requisições internas. Os tempos da skill começam após interpretar os
+argumentos do CLI e incluem produzir o JSON.
 
 A consulta pontual ao CNJ `0028980-94.2007.8.22.0010` leu o
 Protobuf público em 2,324 s, com 2 requisições e 1.492 bytes. O
 leitor retornou 16 comunicações com endereço para o original.
 A segunda página lexical retornou outros 20 resultados sem interseção.
+`citation CPC 487 --provision III` retornou as mesmas 1.033 linhas
+no Archive e na cópia local. Como o cache já tinha os ponteiros,
+o comando recebeu 409.874 bytes em 2 requisições e levou 3,167 s.
 
 ## Tarefa B — triagem de decisões sobre prescrição intercorrente
 
@@ -152,5 +168,15 @@ sequência ou precisar da camada tabular para cruzamentos. A cópia integral
 de comunicações e textos do TJRO/2026 custa 1.189.781.774 bytes no
 inventário do Archive, cerca de 7,5 vezes os ZIPs testados para novembro.
 O piloto verificou esse tamanho no inventário, sem baixar os dois
-Parquets anuais. A meta experimental de cinco segundos vale para
-mostrar os primeiros resultados, com abertura do teor medida em separado.
+Parquets anuais. O teste remoto atingiu a meta experimental de cinco
+segundos com cache quente e na consulta do CNJ. A busca fria e a
+abertura do original ficaram acima da meta. Para atacar o custo frio,
+meça leitura por faixa dentro dos blocos de termos e distribua os
+ponteiros em partições que permitam buscar apenas os IDs da página.
+
+DuckDB conferiu remotamente os esquemas dos dois Parquets anuais. A
+chave de junção é `VARCHAR` dos dois lados, e a data da comunicação é
+`DATE`. No teste de uma faixa de um byte do Parquet publicado, o
+Archive retornou `206`, sem `Access-Control-Allow-Origin` para a origem
+do Pages. Um cliente de navegador precisa testar a leitura dos membros
+do ZIP ou usar a origem de leitura já empregada pelo CausaGanha.
