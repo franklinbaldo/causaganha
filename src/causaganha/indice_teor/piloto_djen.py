@@ -33,7 +33,6 @@ BASE = "https://archive.org/download"
 ITEM = "djen-tjro-2026"
 PERIOD = "2026-11"
 TAGS = re.compile(r"<[^>]+>")
-PREFIX = "djen-2026-11-"
 RANK = """SELECT id, fts_main_docs.match_bm25(id, ?, conjunctive := true) score
     FROM docs WHERE score IS NOT NULL ORDER BY score DESC, id LIMIT 20"""
 
@@ -62,7 +61,7 @@ class Transfer:
         return data
 
 
-def fetch_month(directory: Path, transfer: Transfer) -> None:
+def fetch_month(directory: Path, transfer: Transfer, period: str = PERIOD) -> None:
     """Download and verify the published daily ZIPs against Archive metadata."""
     directory.mkdir(parents=True, exist_ok=True)
     inventory = json.loads(transfer.fetch(f"https://archive.org/metadata/{ITEM}"))
@@ -83,10 +82,10 @@ def fetch_month(directory: Path, transfer: Transfer) -> None:
     files = [
         file
         for file in inventory["files"]
-        if re.fullmatch(r"djen-2026-11-\d{2}-TJRO\.zip", file["name"])
+        if re.fullmatch(rf"djen-{re.escape(period)}-\d{{2}}-TJRO\.zip", file["name"])
     ]
     if not files:
-        msg = "Archive returned no ZIPs for November 2026"
+        msg = f"Archive returned no TJRO ZIPs for {period}"
         raise ValueError(msg)
     with ThreadPoolExecutor(max_workers=6) as executor:
         for measured in executor.map(download, files):
@@ -113,9 +112,9 @@ def original_url(date: str, source: str, member: str) -> str:
     return f"{BASE}/djen-{source}-{year}/djen-{date}-{source.upper()}.zip/{quote(member, safe='/')}"
 
 
-def source_rows(directory: Path) -> Iterator[dict[str, object]]:
+def source_rows(directory: Path, period: str = PERIOD) -> Iterator[dict[str, object]]:
     """Yield one row per preserved communication, including its original locator."""
-    for path in sorted(directory.glob(f"{PREFIX}*-TJRO.zip")):
+    for path in sorted(directory.glob(f"djen-{period}-*-TJRO.zip")):
         date = path.name[5:15]
         with ZipFile(path) as archive:
             for member in archive.namelist():
@@ -140,11 +139,11 @@ def source_rows(directory: Path) -> Iterator[dict[str, object]]:
                     }
 
 
-def seed(directory: Path) -> None:
+def seed(directory: Path, period: str = PERIOD) -> None:
     """Stage once so subsequent analyses can reuse the month."""
     staging = directory / "source.jsonl"
     with staging.open("w", encoding="utf-8") as stream:
-        for row in source_rows(directory):
+        for row in source_rows(directory, period):
             stream.write(json.dumps(row, ensure_ascii=False) + "\n")
     with duckdb.connect(str(directory / "local.duckdb")) as con:
         con.execute(
@@ -162,11 +161,11 @@ def seed(directory: Path) -> None:
         counts = dict(
             con.execute("SELECT date::VARCHAR, count(*) FROM source GROUP BY 1").fetchall()
         )
-        archives = sorted(directory.glob(f"{PREFIX}*-TJRO.zip"))
+        archives = sorted(directory.glob(f"djen-{period}-*-TJRO.zip"))
         manifest = {
             "version": 1,
             "source": ITEM,
-            "period": PERIOD,
+            "period": period,
             "days": [
                 {
                     "date": path.name[5:15],

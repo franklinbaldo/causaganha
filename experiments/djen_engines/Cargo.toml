@@ -1,0 +1,9 @@
+[package]
+name = "djen-tantivy-bench"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+tantivy = "=0.25.0"
+
