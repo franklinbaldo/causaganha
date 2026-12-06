@@ -12,7 +12,7 @@ def export(work: Path) -> None:
         con.execute(
             """COPY (
                 SELECT id::VARCHAR title,
-                    array_to_string(regexp_extract_all(strip_accents(lower(body)), '[a-z0-9]+'), ' ') content
+                    array_to_string(regexp_extract_all(strip_accents(lower(body)), '[a-z0-9]+'), ' ') AS content
                 FROM bodies ORDER BY id
             ) TO ? (FORMAT JSON)""",
             [str(work / "corpus.jsonl")],

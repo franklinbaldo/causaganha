@@ -15,6 +15,8 @@ q10:art 487 cpc
 QUERIES
 
 parse_collection -f jsonl --tokenizer whitespace -j 2 -o fwd < corpus.jsonl
+[[ -f fwd.doclex ]] || lexicon build fwd.documents fwd.doclex
+[[ -f fwd.termlex ]] || lexicon build fwd.terms fwd.termlex
 invert -i fwd -o chronological -j 2
 reorder-docids --bp -c chronological -o bp --documents fwd.doclex --reordered-documents bp.doclex
 

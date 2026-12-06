@@ -27,9 +27,9 @@ jobs:
           mkdir -p "$work"
           (
             curl -fsSL --retry 3 https://sigir2025.it-mil-1.linodeobjects.com/pisa-tutorial.tar.gz -o "$work/image.tar.gz"
-            sha256sum "$work/image.tar.gz" | tee "$work/image.sha256"
+            echo "42be6be93a59be4b67d721d222abc44a1899fe6b40fe46f2bf112c5766c48589  $work/image.tar.gz" | tee "$work/image.sha256" | sha256sum --check
             docker load -i "$work/image.tar.gz"
-            docker image inspect pisa-tutorial --format '{{.Id}}' | tee "$work/image.id"
+            docker image inspect localhost/pisa-tutorial:latest --format '{{.Id}}' | tee "$work/image.id"
           ) &
           image_pid=$!
           for command in fetch seed; do
@@ -40,7 +40,7 @@ jobs:
       - name: Compare chronological and BP orders
         run: |
           docker run --rm --network none -v "$RUNNER_TEMP/pisa:/work" -v "$PWD/experiments/djen_pisa:/experiment:ro" \
-            --workdir /work --entrypoint bash pisa-tutorial /experiment/compare.sh
+            --workdir /work --entrypoint bash localhost/pisa-tutorial:latest /experiment/compare.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
