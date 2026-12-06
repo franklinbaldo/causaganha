@@ -1,0 +1,54 @@
+name: DJEN PISA experiment
+
+on:
+  push:
+    branches: [feat/djen-teor-piloto]
+    paths:
+      - '.github/workflows/djen-pisa-experiment.yml'
+      - 'experiments/djen_pisa/**'
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          version: "0.7.22"
+      - name: Prepare corpus and official PISA image
+        run: |
+          work="$RUNNER_TEMP/pisa"
+          mkdir -p "$work"
+          (
+            curl -fsSL --retry 3 https://sigir2025.it-mil-1.linodeobjects.com/pisa-tutorial.tar.gz -o "$work/image.tar.gz"
+            sha256sum "$work/image.tar.gz" | tee "$work/image.sha256"
+            docker load -i "$work/image.tar.gz"
+            docker image inspect pisa-tutorial --format '{{.Id}}' | tee "$work/image.id"
+          ) &
+          image_pid=$!
+          for command in fetch seed; do
+            uv run --no-project --python 3.12 --with duckdb==1.5.5 python -m causaganha.indice_teor.piloto_djen --root "$work" "$command"
+          done
+          uv run --no-project --python 3.12 --with duckdb==1.5.5 python experiments/djen_pisa/export.py "$work"
+          wait "$image_pid"
+      - name: Compare chronological and BP orders
+        run: |
+          docker run --rm --network none -v "$RUNNER_TEMP/pisa:/work" -v "$PWD/experiments/djen_pisa:/experiment:ro" \
+            --workdir /work --entrypoint bash pisa-tutorial /experiment/compare.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: djen-pisa-results
+          path: |
+            ${{ runner.temp }}/pisa/*.trec
+            ${{ runner.temp }}/pisa/*.timing
+            ${{ runner.temp }}/pisa/*.sizes
+            ${{ runner.temp }}/pisa/image.sha256
+            ${{ runner.temp }}/pisa/image.id
+            ${{ runner.temp }}/pisa/coverage.json
