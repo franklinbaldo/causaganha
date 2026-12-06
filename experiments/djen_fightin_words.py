@@ -6,11 +6,13 @@ import argparse
 import gzip
 import json
 import random
+from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from time import perf_counter
 
 import duckdb
+import numpy as np
 from fightin_words import weighted_log_odds_dirichlet
 from sklearn.feature_extraction.text import CountVectorizer
 
@@ -60,11 +62,23 @@ def vectorizer() -> CountVectorizer:
     )
 
 
-def signature(anchor: Document, reference: list[Document]) -> list[tuple[str, float]]:
+def signature(
+    anchor: Document,
+    reference: list[Document],
+    background: Counter[str] | None,
+) -> list[tuple[str, float]]:
     """Rank differential n-grams with the upstream implementation."""
-    scores = weighted_log_odds_dirichlet(
-        [anchor.body], [doc.body for doc in reference], prior=0.05, cv=vectorizer()
-    )
+    first, second = [anchor.body], [doc.body for doc in reference]
+    counter = vectorizer()
+    prior = 0.05
+    if background is not None:
+        counter.fit(first + second)
+        weights = np.array(
+            [1 + background[term] for term in counter.get_feature_names_out()], dtype=float
+        )
+        prior = weights * (0.05 * len(weights) / weights.sum())
+        counter.set_params(vocabulary=counter.vocabulary_)
+    scores = weighted_log_odds_dirichlet(first, second, prior=prior, cv=counter)
     return [(term, round(float(score), 4)) for term, score in reversed(scores) if score > 0][
         : max(WIDTHS)
     ]
@@ -146,7 +160,10 @@ def query_hits(scores: list[tuple[str, float]]) -> dict[int, bool]:
 
 
 def compare(
-    con: duckdb.DuckDBPyConnection, row: dict[str, object], controls_pool: list[Document]
+    con: duckdb.DuckDBPyConnection,
+    row: dict[str, object],
+    controls_pool: list[Document],
+    background: Counter[str] | None,
 ) -> Comparison:
     """Compare with three nearest and three randomly chosen non-neighbors."""
     anchor = Document(
@@ -160,8 +177,8 @@ def compare(
     excluded = {anchor.cnj, *(doc.cnj for doc in nearest)}
     eligible = [doc for doc in controls_pool if doc.cnj not in excluded]
     controls = random.Random(SEED + anchor.id).sample(eligible, 3)
-    near_scores = signature(anchor, nearest)
-    control_scores = signature(anchor, controls)
+    near_scores = signature(anchor, nearest, background)
+    control_scores = signature(anchor, controls, background)
     analyzer = vectorizer().build_analyzer()
     local_terms = {term for doc in nearest for term in analyzer(doc.body)}
     evidence_terms = set(analyzer(str(row["excerpt"])))
@@ -191,7 +208,7 @@ def serialized_size(rows: object) -> int:
     )
 
 
-def run(root: Path, output: Path) -> None:
+def run(root: Path, output: Path, *, informative: bool) -> None:
     """Run the within-anchor comparison and record the full sample."""
     started = perf_counter()
     anchors = sample(root)
@@ -207,9 +224,13 @@ def run(root: Path, output: Path) -> None:
                    WHERE length(b.body)>100 ORDER BY md5(b.id::VARCHAR) LIMIT 128"""
             ).fetchall()
         ]
+        analyzer = vectorizer().build_analyzer()
+        background = (
+            Counter(term for doc in pool for term in analyzer(doc.body)) if informative else None
+        )
         compared = []
         for row in anchors:
-            compared.append(compare(con, row, pool))
+            compared.append(compare(con, row, pool, background))
             print(f"{len(compared)}/{len(anchors)}", flush=True)
         bodies = con.execute(
             "SELECT body FROM bodies WHERE id IN (SELECT unnest(?)) ORDER BY id",
@@ -218,6 +239,7 @@ def run(root: Path, output: Path) -> None:
     task_a = [row for row in compared if row.communication in TASK_A]
     results = {
         "sample_size": len(compared),
+        "prior": "128-document background" if informative else "symmetric",
         "seconds": round(perf_counter() - started, 3),
         "mean_absent_among_top16": {
             "neighbors": sum(row.neighbor_absent for row in compared) / len(compared),
@@ -247,5 +269,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("root", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--informative", action="store_true")
     args = parser.parse_args()
-    run(args.root, args.output)
+    run(args.root, args.output, informative=args.informative)

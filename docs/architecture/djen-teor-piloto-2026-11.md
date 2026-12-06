@@ -5,6 +5,9 @@ reproduzir as consultas. O navegador pode consumir o mesmo manifesto, os
 mesmos Parquets e os mesmos ponteiros. O piloto usa um cliente Python com
 DuckDB 1.5.5 e acesso direto ao Internet Archive.
 
+Veja também os [experimentos com Fightin’ Words e PISA](djen-experimentos-fightin-words-pisa.md)
+sobre o mesmo recorte.
+
 [Manifesto público dentro do ZIP](https://archive.org/download/causaganha-djen-tjro-2026-11-47661032474-1/indice.zip/coverage.json) ·
 [Manifesto da rodada com arquivos separados](https://archive.org/download/causaganha-djen-tjro-2026-11-47659761897-1/coverage.json).
 
