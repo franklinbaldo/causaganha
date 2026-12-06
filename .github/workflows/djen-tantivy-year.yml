@@ -18,6 +18,7 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    environment: dev
     env:
       PYTHONPATH: src
       PUBLISH_ITEM: causaganha-djen-tjro-2026-tantivy-${{ github.run_id }}-${{ github.run_attempt }}
@@ -37,6 +38,14 @@ jobs:
           cp "$CARGO_TARGET_DIR/release/djen-tantivy-bench" "$work/tools/"
           uv run --no-project --python 3.12 --with duckdb==1.5.5 python experiments/djen_engines/year.py \
             "$work" "$work/tools/djen-tantivy-bench" "https://archive.org/download/$PUBLISH_ITEM"
+      - name: Publish verified packages and catalog to the Internet Archive
+        env:
+          IAS3_ACCESS_KEY: ${{ secrets.IA_ACCESS_KEY }}
+          IAS3_SECRET_KEY: ${{ secrets.IA_SECRET_KEY }}
+        run: |
+          uv run --no-project --python 3.12 --with httpx --with structlog --with tenacity --with zstandard \
+            python experiments/djen_engines/publish_year.py "$RUNNER_TEMP/tantivy-year" "$PUBLISH_ITEM"
+          echo "https://archive.org/download/$PUBLISH_ITEM/catalog.json" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
