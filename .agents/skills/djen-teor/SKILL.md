@@ -113,3 +113,14 @@ O download integral destes dois Parquets anuais custa 1.189.781.774 bytes,
 mesmo para estudar um mês. Neste recorte, os ZIPs diários somaram
 157.865.103 bytes. Use a mesma cópia nos refinamentos e meça-os sem novo
 download.
+
+### Repetir buscas locais em dois meses do TJRO
+
+Para pesquisar outubro e novembro de 2026 com o agente offline após baixar os
+índices, use o leitor Tantivy e os pacotes mensais do experimento. Os dois
+pacotes e o auxiliar das republicações somam 285.951.203 bytes. Um único mês
+usa apenas seu pacote. Para ler publicações, resolva os IDs nos Parquets de
+ponteiros dos meses abertos e use o comando `original` da consulta pontual.
+O relatório traz o comando para obter os pacotes da rodada, a busca executável
+e as medidas de abertura, busca e leitura do original.
+[Busca local com índices mensais](../../../docs/architecture/djen-lucene-tantivy.md).

@@ -8,6 +8,9 @@ DuckDB 1.5.5 e acesso direto ao Internet Archive.
 Veja também os [experimentos com Fightin’ Words e PISA](djen-experimentos-fightin-words-pisa.md)
 sobre o mesmo recorte.
 
+O [teste com Lucene e Tantivy](djen-lucene-tantivy.md) acrescenta outubro e
+mede o agente consultando dois pacotes mensais no mesmo processo de busca.
+
 [Manifesto público dentro do ZIP](https://archive.org/download/causaganha-djen-tjro-2026-11-47661032474-1/indice.zip/coverage.json) ·
 [Manifesto da rodada com arquivos separados](https://archive.org/download/causaganha-djen-tjro-2026-11-47659761897-1/coverage.json).
 
