@@ -73,11 +73,18 @@ uv run python -m causaganha.indice_teor.piloto_djen --root cache/tjro-2026-11 au
 ```
 
 `fetch` reaproveita os ZIPs conferidos contra o inventário do Archive.
-`audit` reaproveita `local.duckdb`. Para DISCO/cache compartilhado, mantenha
+`audit` reaproveita `local.duckdb`. Em um cache compartilhado, mantenha
 essa cópia fora do Git. Para reproduzir os dois índices, execute `build` após
 `seed`. Depois de `build`, `search --daily` usa a segmentação diária local.
 
-Para análise anual, baixe `comunicacoes.parquet` e `textos.parquet` do
+Para preparar um recorte a partir dos Parquets anuais, use o cache compartilhado
+com o construtor de teor.
+
+```sh
+uv run python -m causaganha.indice_teor.piloto_djen --root cache annual --start 2026-11-01 --end 2026-11-30 --output novembro.parquet
+```
+
+Para fazer a mesma junção à mão, baixe `comunicacoes.parquet` e `textos.parquet` do
 [item DJEN/TJRO 2026](https://archive.org/details/djen-tjro-2026) com
 `curl -fL --continue-at - -o ARQUIVO URL`. Em DuckDB, filtre as comunicações
 pela data e junte `c.texto_id = t.id`.

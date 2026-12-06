@@ -136,5 +136,5 @@ jobs:
             uv run python -m causaganha.indice_teor.piloto_djen --root "$RUNNER_TEMP/djen" "$command"
           done
           uv run python -m causaganha.indice_teor.piloto_djen --root "$RUNNER_TEMP/djen" build --segments-only
-          uv run python -m causaganha.indice_teor.piloto_djen --root "$RUNNER_TEMP/djen" publish --item "$PILOT_ITEM"
-          echo "https://archive.org/download/$PILOT_ITEM/coverage.json" >> "$GITHUB_STEP_SUMMARY"
+          uv run python -m causaganha.indice_teor.piloto_djen --root "$RUNNER_TEMP/djen" publish --item "$PILOT_ITEM" --bundle
+          echo "https://archive.org/download/$PILOT_ITEM/indice.zip/coverage.json" >> "$GITHUB_STEP_SUMMARY"

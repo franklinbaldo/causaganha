@@ -26,7 +26,13 @@ import duckdb
 import httpx
 import structlog
 
-from causaganha.indice_teor.extracao import TPU_URL, montar_citacoes, montar_etiquetas, tpu_caminhos
+from causaganha.indice_teor.extracao import (
+    TPU_URL,
+    montar_citacoes,
+    montar_etiquetas,
+    montar_fts,
+    tpu_caminhos,
+)
 
 
 log = structlog.get_logger()
@@ -145,11 +151,7 @@ def construir(pasta: Path, saida: Path, anos_juris: list[int], anos_djen: list[i
     log.info("indice_teor_citacoes")
     n_cit = montar_citacoes(con)
     log.info("indice_teor_fts")
-    con.execute("INSTALL fts; LOAD fts;")
-    con.execute(
-        "PRAGMA create_fts_index('docs', 'id', 'texto', stemmer='portuguese', "
-        "stopwords='none', strip_accents=1, lower=1, overwrite=1)"
-    )
+    montar_fts(con)
     con.execute("CREATE INDEX docs_processo ON docs (nr_processo)")
     resumo = con.execute("""SELECT fonte, count(*), min(data)::VARCHAR, max(data)::VARCHAR
         FROM docs GROUP BY fonte ORDER BY fonte""").fetchall()

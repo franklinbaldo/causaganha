@@ -11,9 +11,10 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import date
 from enum import StrEnum
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, build_opener, urlopen
@@ -21,8 +22,8 @@ from zipfile import ZipFile
 
 import duckdb
 
-from causaganha.consolidate.process_pointer_pb import decode_index
-from causaganha.indice_teor.extracao import LEI, macros
+from causaganha.consolidate.process_pointer_pb import decode_index, publication_source
+from causaganha.indice_teor.extracao import LEI, macros, montar_fts
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -32,8 +33,6 @@ ITEM = "djen-tjro-2026"
 PERIOD = "2026-11"
 TAGS = re.compile(r"<[^>]+>")
 PREFIX = "djen-2026-11-"
-FTS = """PRAGMA create_fts_index('docs', 'id', 'body',
-    stemmer='portuguese', stopwords='none', strip_accents=1, lower=1)"""
 RANK = """SELECT id, fts_main_docs.match_bm25(id, ?, conjunctive := true) score
     FROM docs WHERE score IS NOT NULL ORDER BY score DESC, id LIMIT 20"""
 
@@ -47,15 +46,11 @@ class Transfer:
 
     def fetch(self, url: str) -> bytes:
         """Record one GET and any redirects."""
-
-        def count_redirect(_request: object) -> None:
-            self.requests += 1
-
         handler = HTTPRedirectHandler()
         redirect = handler.redirect_request
 
         def counted(*args: object) -> object:
-            count_redirect(args[0])
+            self.requests += 1
             return redirect(*args)
 
         handler.redirect_request = counted
@@ -100,7 +95,15 @@ def clean(text: str) -> str:
 def records(payload: bytes) -> list[dict[str, object]]:
     """Decode the DJEN daily member envelope."""
     value = json.loads(payload)
-    return value if isinstance(value, list) else value["items"]
+    if isinstance(value, list):
+        return value
+    return [value] if "numero_processo" in value else value["items"]
+
+
+def original_url(date: str, source: str, member: str) -> str:
+    """Resolve the caderno independently of the court encoded in the CNJ."""
+    year = date[:4]
+    return f"{BASE}/djen-{source}-{year}/djen-{date}-{source.upper()}.zip/{quote(member, safe='/')}"
 
 
 def source_rows(directory: Path) -> Iterator[dict[str, object]]:
@@ -111,7 +114,7 @@ def source_rows(directory: Path) -> Iterator[dict[str, object]]:
             for member in archive.namelist():
                 if not member.endswith(".json"):
                     continue
-                url = f"{BASE}/{ITEM}/{path.name}/{quote(member, safe='/')}"
+                url = original_url(date, "tjro", member)
                 for row in records(archive.read(member)):
                     cnj = str(row["numero_processo"])
                     raw = str(row.get("texto") or "")
@@ -185,10 +188,9 @@ def baseline(directory: Path, query: str) -> dict[str, object]:
     for path in (scratch, final):
         path.unlink(missing_ok=True)
     with duckdb.connect(str(scratch)) as con:
-        con.execute("INSTALL fts; LOAD fts")
         con.execute(f"ATTACH {sql_path(directory / 'local.duckdb')} AS local_db (READ_ONLY)")
         con.execute("CREATE TABLE docs AS SELECT id, body FROM local_db.bodies")
-        con.execute(FTS)
+        montar_fts(con, coluna="body")
         before = con.execute(RANK, [query]).fetchall()
         con.execute("CHECKPOINT")
         full_bytes = scratch.stat().st_size
@@ -300,13 +302,23 @@ def package(directory: Path) -> list[Path]:
     return [*paths, path]
 
 
-def cache_remote(root: str, directory: Path, terms: list[str], transfer: Transfer) -> list[str]:
-    """Fetch only term shards and small lookup tables, verifying their pins."""
+def cache_manifest(root: str, directory: Path, transfer: Transfer) -> dict[str, object]:
+    """Cache the immutable generation manifest."""
     directory.mkdir(parents=True, exist_ok=True)
-    manifest_path = directory / "coverage.json"
-    if not manifest_path.exists():
-        manifest_path.write_bytes(transfer.fetch(f"{root}/coverage.json"))
-    artifacts = json.loads(manifest_path.read_bytes())["artifacts"]
+    path = directory / "coverage.json"
+    if not path.exists():
+        data = transfer.fetch(f"{root}/coverage.json")
+        manifest = json.loads(data)
+        write_cache(path, data)
+        return manifest
+    return json.loads(path.read_bytes())
+
+
+def cache_remote(
+    root: str, directory: Path, terms: list[str], transfer: Transfer, *, cite: bool = False
+) -> list[str]:
+    """Fetch only term shards and small lookup tables, verifying their pins."""
+    artifacts = cache_manifest(root, directory, transfer)["artifacts"]
     shards = sorted(
         {
             f"term-{hashlib.md5(term.encode(), usedforsecurity=False).digest()[0] % 64}.parquet"
@@ -314,16 +326,42 @@ def cache_remote(root: str, directory: Path, terms: list[str], transfer: Transfe
         }
         & artifacts.keys()
     )
-    for name in [*shards, "lengths.parquet", "pointers.parquet"]:
+    if not shards and not cite:
+        return []
+
+    def download(name: str) -> Transfer:
         path = directory / name
+        measured = Transfer()
         if path.exists():
-            continue
-        data = transfer.fetch(f"{root}/{name}")
+            return measured
+        data = measured.fetch(f"{root}/{name}")
         if hashlib.sha256(data).hexdigest() != artifacts[name]["sha256"]:
             msg = f"Artifact digest mismatch: {name}"
             raise ValueError(msg)
-        path.write_bytes(data)
+        write_cache(path, data)
+        return measured
+
+    names = (
+        ["citations.parquet", "pointers.parquet"]
+        if cite
+        else [*shards, "lengths.parquet", "pointers.parquet"]
+    )
+    with ThreadPoolExecutor(max_workers=6) as executor:
+        for measured in executor.map(download, names):
+            transfer.requests += measured.requests
+            transfer.bytes += measured.bytes
     return [(directory / name).as_posix() for name in shards]
+
+
+def write_cache(path: Path, data: bytes) -> None:
+    """Expose a complete cache entry atomically, including to concurrent agents."""
+    with NamedTemporaryFile(dir=path.parent, delete=False) as stream:
+        staging = Path(stream.name)
+        stream.write(data)
+    try:
+        staging.replace(path)
+    finally:
+        staging.unlink(missing_ok=True)
 
 
 def normalized_terms(con: duckdb.DuckDBPyConnection, query: str) -> list[str]:
@@ -422,21 +460,43 @@ def open_original(
 ) -> dict[str, object]:
     """Verify the communication and official hash before returning its original JSON."""
     payload = read_member(url) if transfer is None else transfer.fetch(url)
-    return next(
-        row
-        for row in records(payload)
-        if str(row["id"]) == communication and row["hash"] == expected_hash
+    result = next(
+        (
+            row
+            for row in records(payload)
+            if str(row["id"]) == communication and row["hash"] == expected_hash
+        ),
+        None,
     )
+    if result is None:
+        msg = f"Communication {communication} with the expected hash is missing from {url}"
+        raise ValueError(msg)
+    return result
 
 
-def cnj_lookup(value: str) -> dict[str, object]:
+def cnj_lookup(value: str, transfer: Transfer) -> dict[str, object]:
     """Resolve a CNJ through the existing published process-index schema."""
     cnj = re.sub(r"[.\-\s]", "", value)
     if not re.fullmatch(r"[0-9]{20}", cnj) or int(cnj[:7] + cnj[9:] + cnj[7:9]) % 97 != 1:
         msg = "CNJ inválido"
         raise ValueError(msg)
     item = f"causaganha-{cnj[9:13]}-{cnj[13]}-{cnj[14:16]}"
-    return decode_index(read_member(f"{BASE}/{item}/{cnj[16:]}.zip/{cnj[:9]}.pb"))
+    index = decode_index(transfer.fetch(f"{BASE}/{item}/{cnj[16:]}.zip/{cnj[:9]}.pb"))
+    publications = []
+    for row in index["publicacoes"]:
+        date, member, communication, digest = row[:4]
+        source = publication_source(row)
+        publications.append(
+            {
+                "cnj": cnj,
+                "date": date,
+                "source": source,
+                "communication": communication,
+                "hash": digest,
+                "url": original_url(date, source, member),
+            }
+        )
+    return {"publicacoes": publications, "datajud": index["datajud"]}
 
 
 class Outcome(StrEnum):
@@ -541,6 +601,36 @@ def citation(
     return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
 
 
+def annual_slice(directory: Path, start: date, end: date, output: Path) -> dict[str, object]:
+    """Reuse the annual source cache and materialize a dated analytical sample."""
+    from causaganha.indice_teor.construir import baixar_fontes
+
+    if start > end or start.year != 2026 or end.year != 2026:
+        msg = "Use an ordered date range within 2026"
+        raise ValueError(msg)
+    _, sources = baixar_fontes(directory, [], [2026])
+    ((_, communications, bodies),) = sources
+    with duckdb.connect() as con:
+        con.execute("SET VARIABLE communications = ?", [str(communications)])
+        con.execute("SET VARIABLE bodies = ?", [str(bodies)])
+        con.execute("SET VARIABLE start = ?", [start])
+        con.execute("SET VARIABLE end_date = ?", [end])
+        export(
+            con,
+            """SELECT c.id, c.numero_processo, c.data_disponibilizacao,
+                    c.nome_orgao, c.tipo_documento, t.texto
+               FROM read_parquet(getvariable('communications')) c
+               JOIN read_parquet(getvariable('bodies')) t ON c.texto_id = t.id
+               WHERE c.data_disponibilizacao BETWEEN getvariable('start') AND getvariable('end_date')""",
+            output,
+        )
+    return {
+        "source_bytes": communications.stat().st_size + bodies.stat().st_size,
+        "slice_bytes": output.stat().st_size,
+        "output": str(output),
+    }
+
+
 def main() -> None:
     """Expose build, local or remote search, and original lookup."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -556,7 +646,12 @@ def main() -> None:
     commands.add_parser("package")
     publish = commands.add_parser("publish")
     publish.add_argument("--item", required=True)
+    publish.add_argument("--bundle", action="store_true")
     commands.add_parser("coverage")
+    annual = commands.add_parser("annual")
+    annual.add_argument("--start", type=date.fromisoformat, required=True)
+    annual.add_argument("--end", type=date.fromisoformat, required=True)
+    annual.add_argument("--output", type=Path, required=True)
     review = commands.add_parser("audit")
     review.add_argument("--fiscal", action="store_true")
     cite = commands.add_parser("citation")
@@ -597,28 +692,35 @@ def main() -> None:
         if args.command == "publish":
             from causaganha.indice_teor.publicar import enviar
 
-            def send(path: Path) -> None:
-                enviar(path, path.name, args.item)
-
-            with ThreadPoolExecutor(max_workers=4) as executor:
-                list(executor.map(send, paths[:-1]))
-            send(paths[-1])
+            if args.bundle:
+                bundle = directory / "indice.zip"
+                with ZipFile(bundle, "w") as archive:
+                    for path in paths:
+                        archive.write(path, path.name)
+                enviar(bundle, bundle.name, args.item)
+            else:
+                for path in paths:
+                    enviar(path, path.name, args.item)
         result = [path.name for path in paths]
     elif args.command == "coverage":
         result = json.loads(
-            read_member(f"{root}/coverage.json")
+            transfer.fetch(f"{root}/coverage.json")
             if root.startswith("https://")
             else (directory / "coverage.json").read_bytes()
         )
     elif args.command == "audit":
         result = audit(directory, fiscal=args.fiscal)
+    elif args.command == "annual":
+        result = annual_slice(directory, args.start, args.end, args.output)
     elif args.command == "citation":
         with duckdb.connect() as con:
             if root.startswith("https://"):
-                con.execute("INSTALL httpfs; LOAD httpfs")
+                cache = args.cache / hashlib.sha256(root.encode()).hexdigest()
+                cache_remote(root, cache, [], transfer, cite=True)
+                root = cache.as_posix()
             result = citation(con, root, args.law, args.article, args.provision)
     elif args.command == "cnj":
-        result = cnj_lookup(args.value)
+        result = cnj_lookup(args.value, transfer)
     elif args.command == "original":
         result = open_original(args.url, args.communication, args.hash, transfer)
     else:
