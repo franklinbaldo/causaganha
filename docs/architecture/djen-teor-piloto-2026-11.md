@@ -64,9 +64,12 @@ as estatísticas do corpus, `pointers.parquet` para resolver o resultado e
 Os IDs numéricos pertencem à rodada. Use o ID e o hash oficiais da
 comunicação para verificar um original entre rodadas.
 
-O workflow envia o manifesto depois dos Parquets. A aceitação do PUT e a
-disponibilidade do GET público são eventos distintos no Archive. O
-consumidor verifica cada bloco que baixa contra o manifesto.
+O workflow empacota os Parquets e o manifesto em `indice.zip`, com
+um membro por artefato. O consumidor pede os membros por URL, usando
+o acesso seletivo do Archive, e verifica cada bloco contra o manifesto.
+O primeiro ensaio enviou objetos separados. A aceitação de todos os
+PUTs antecedeu a disponibilidade integral no GET público. Após o fim
+do workflow, o inventário ainda listava 53 arquivos sem o manifesto.
 
 ## Tarefa A — cinco publicações sobre execução fiscal
 
@@ -90,12 +93,22 @@ extinção do crédito em virtude da prescrição intercorrente.
 |---|---:|---:|---:|
 | Busca no Parquet mensal local | 0,305 s | 0 | 0 |
 | Busca nos segmentos diários locais | 0,427 s | 0 | 0 |
+| Busca remota, cache frio, com o inventário do Archive | 9,452 s | 11 | 16.326.681 |
+| Busca remota, cache quente, com inventário e blocos locais | 0,266 s | 0 | 0 |
 | Abrir o original 795326538 no Archive | 9,060 s | 2 | 5.447.553 |
 
 As requisições do CLI contam o GET inicial e os redirecionamentos. A
 contagem de bytes mede o corpo recebido pelo agente, sem cabeçalhos. A
 estimativa do primeiro acesso à consulta lexical é 16.336.010 bytes dos
 blocos selecionados, das tabelas auxiliares e do manifesto.
+O ensaio remoto com o inventário verificou o SHA-1 de cada objeto
+baixado e usou a mesma função de busca da skill. Os 20 resultados,
+os escores e os ponteiros coincidiram com a consulta local.
+
+A consulta pontual ao CNJ `0028980-94.2007.8.22.0010` leu o
+Protobuf público em 2,324 s, com 2 requisições e 1.492 bytes. O
+leitor retornou 16 comunicações com endereço para o original.
+A segunda página lexical retornou outros 20 resultados sem interseção.
 
 ## Tarefa B — triagem de decisões sobre prescrição intercorrente
 

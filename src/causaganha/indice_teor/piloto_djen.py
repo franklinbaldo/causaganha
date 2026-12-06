@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import html
 import json
@@ -61,19 +62,23 @@ class Transfer:
         return data
 
 
-def fetch_month(directory: Path) -> None:
+def fetch_month(directory: Path, transfer: Transfer) -> None:
     """Download and verify the published daily ZIPs against Archive metadata."""
     directory.mkdir(parents=True, exist_ok=True)
-    inventory = json.loads(read_member(f"https://archive.org/metadata/{ITEM}"))
+    inventory = json.loads(transfer.fetch(f"https://archive.org/metadata/{ITEM}"))
 
-    def download(file: dict[str, str]) -> None:
+    def download(file: dict[str, str]) -> Transfer:
         path = directory / file["name"]
-        payload = path.read_bytes() if path.exists() else read_member(f"{BASE}/{ITEM}/{path.name}")
+        measured = Transfer()
+        payload = (
+            path.read_bytes() if path.exists() else measured.fetch(f"{BASE}/{ITEM}/{path.name}")
+        )
         if hashlib.sha1(payload, usedforsecurity=False).hexdigest() != file["sha1"]:
             msg = f"Archive digest mismatch: {path.name}"
             raise ValueError(msg)
         if not path.exists():
-            path.write_bytes(payload)
+            write_cache(path, payload)
+        return measured
 
     files = [
         file
@@ -84,7 +89,9 @@ def fetch_month(directory: Path) -> None:
         msg = "Archive returned no ZIPs for November 2026"
         raise ValueError(msg)
     with ThreadPoolExecutor(max_workers=6) as executor:
-        list(executor.map(download, files))
+        for measured in executor.map(download, files):
+            transfer.requests += measured.requests
+            transfer.bytes += measured.bytes
 
 
 def clean(text: str) -> str:
@@ -654,6 +661,7 @@ def main() -> None:
     annual.add_argument("--output", type=Path, required=True)
     review = commands.add_parser("audit")
     review.add_argument("--fiscal", action="store_true")
+    review.add_argument("--csv", action="store_true")
     cite = commands.add_parser("citation")
     cite.add_argument("law")
     cite.add_argument("article")
@@ -679,7 +687,7 @@ def main() -> None:
     started = time.perf_counter()
     transfer = Transfer()
     if args.command == "fetch":
-        fetch_month(directory)
+        fetch_month(directory, transfer)
         result = None
     elif args.command == "seed":
         seed(directory)
@@ -749,7 +757,28 @@ def main() -> None:
                 if files
                 else []
             )
-    print(json.dumps(result, default=str, ensure_ascii=True, allow_nan=False))
+    if args.command == "audit" and args.csv:
+        sys.stdout.reconfigure(encoding="utf-8")
+        writer = csv.DictWriter(
+            sys.stdout,
+            fieldnames=[
+                "cnj",
+                "date",
+                "classification",
+                "excerpt",
+                "url",
+                "communication",
+                "hash",
+                "court",
+                "kind",
+                "class",
+            ],
+            lineterminator="\n",
+        )
+        writer.writeheader()
+        writer.writerows(result)
+    else:
+        print(json.dumps(result, default=str, ensure_ascii=True, allow_nan=False))
     print(
         json.dumps(
             {

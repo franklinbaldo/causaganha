@@ -7,11 +7,21 @@ description: Pesquise publicações e teor no DJEN arquivado, por CNJ, palavras 
 
 Execute na raiz deste checkout. Defina `ROOT` como o endereço HTTPS do item
 publicado, sem `/coverage.json`, ou como um diretório de artefatos locais.
+Consulte o [relatório do piloto](../../../docs/architecture/djen-teor-piloto-2026-11.md)
+para obter o endereço da rodada validada.
 A implementação e os artefatos são independentes do site.
 
 ```sh
 curl -fLsS "$ROOT/coverage.json"
 uv run python -m causaganha.indice_teor.piloto_djen --root "$ROOT" coverage
+```
+
+Em um sandbox com apenas o checkout e `uv`, as consultas e a análise
+sobre ZIPs rodam com DuckDB como única dependência adicional.
+
+```sh
+PYTHONPATH=src uv run --no-project --python 3.12 --with duckdb==1.5.5 \
+  python -m causaganha.indice_teor.piloto_djen --root "$ROOT" coverage
 ```
 
 Use os ZIPs e as datas do manifesto como limite de cobertura. Datas sem ZIP
@@ -68,7 +78,7 @@ Para o piloto, baixe os ZIPs mensais e prepare uma cópia local reutilizável.
 ```sh
 uv run python -m causaganha.indice_teor.piloto_djen --root cache/tjro-2026-11 fetch
 uv run python -m causaganha.indice_teor.piloto_djen --root cache/tjro-2026-11 seed
-uv run python -m causaganha.indice_teor.piloto_djen --root cache/tjro-2026-11 audit > candidatos.json
+uv run python -m causaganha.indice_teor.piloto_djen --root cache/tjro-2026-11 audit --csv > candidatos.csv
 uv run python -m causaganha.indice_teor.piloto_djen --root cache/tjro-2026-11 audit --fiscal > fiscais.json
 ```
 

@@ -41,7 +41,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: indice-teor
+  group: ${{ inputs.piloto_djen && 'indice-teor-piloto' || 'indice-teor' }}
   cancel-in-progress: false
 
 jobs:
