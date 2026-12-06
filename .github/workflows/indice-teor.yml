@@ -21,6 +21,10 @@ on:
     - cron: "17 5 * * 0"
   workflow_dispatch:
     inputs:
+      piloto_djen:
+        description: 'Publicar piloto isolado DJEN/TJRO de novembro de 2026'
+        type: boolean
+        default: false
       anos_juris:
         description: 'Anos do JURIS separados por espaço (padrão: os três últimos)'
         required: false
@@ -42,6 +46,7 @@ concurrency:
 
 jobs:
   indice:
+    if: ${{ !inputs.piloto_djen }}
     name: Montar e publicar o índice
     runs-on: ubuntu-latest
     timeout-minutes: 345
@@ -108,3 +113,28 @@ jobs:
             /mnt/indice/djen-tjro-*
             /mnt/indice/tpu-assuntos.json
           key: indice-teor-fontes-${{ github.run_id }}
+
+  piloto:
+    if: ${{ inputs.piloto_djen }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: dev
+    env:
+      IAS3_ACCESS_KEY: ${{ secrets.IA_ACCESS_KEY }}
+      IAS3_SECRET_KEY: ${{ secrets.IA_SECRET_KEY }}
+      PILOT_ITEM: causaganha-djen-tjro-2026-11-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+      - uses: ./.github/actions/setup
+        with:
+          dev: "false"
+      - name: Montar e publicar piloto
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/djen"
+          for command in fetch seed; do
+            uv run python -m causaganha.indice_teor.piloto_djen --root "$RUNNER_TEMP/djen" "$command"
+          done
+          uv run python -m causaganha.indice_teor.piloto_djen --root "$RUNNER_TEMP/djen" build --segments-only
+          uv run python -m causaganha.indice_teor.piloto_djen --root "$RUNNER_TEMP/djen" publish --item "$PILOT_ITEM"
+          echo "https://archive.org/download/$PILOT_ITEM/coverage.json" >> "$GITHUB_STEP_SUMMARY"
