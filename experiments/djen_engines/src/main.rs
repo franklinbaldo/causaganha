@@ -69,6 +69,7 @@ fn build(out: &str, inputs: &[String]) -> Result<()> {
     let body = builder.add_text_field("body", TextOptions::default().set_indexing_options(options));
     let index = Index::create_in_dir(out, builder.build())?;
     let mut writer = index.writer_with_num_threads::<TantivyDocument>(1, 100_000_000)?;
+    writer.set_merge_policy(Box::new(tantivy::merge_policy::NoMergePolicy));
     for path in inputs {
         for line in BufReader::new(File::open(path)?).lines() {
             let line = line?;
@@ -107,7 +108,13 @@ fn query(body: Field, expr: &str) -> Box<dyn Query> {
     Box::new(BooleanQuery::new(clauses))
 }
 
-fn search(spec: &str, paths: &[String], independent: bool, correction: Option<&str>) -> Result<()> {
+fn search(
+    spec: &str,
+    paths: &[String],
+    independent: bool,
+    correction: Option<&str>,
+    once: bool,
+) -> Result<()> {
     let start = Instant::now();
     let mut readers = Vec::new();
     for path in paths {
@@ -121,7 +128,7 @@ fn search(spec: &str, paths: &[String], independent: bool, correction: Option<&s
     let selected = Selected(&readers, overlap);
     println!("open\t{}", start.elapsed().as_nanos());
     let queries = fs::read_to_string(spec)?;
-    for rep in 0..=6 {
+    for rep in 0..=if once { 0 } else { 6 } {
         for line in queries.lines() {
             let (name, expr) = line.split_once('\t').ok_or("invalid query")?;
             let start = Instant::now();
@@ -172,9 +179,12 @@ fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("build") => build(&args[1], &args[2..]),
-        Some("search") => search(&args[1], &args[2..], false, None),
-        Some("independent") => search(&args[1], &args[2..], true, None),
-        Some("corrected") => search(&args[1], &args[3..], false, Some(&args[2])),
+        Some("search") => search(&args[1], &args[2..], false, None, false),
+        Some("independent") => search(&args[1], &args[2..], true, None, false),
+        Some("corrected" | "lookup") => {
+            let correction = (args[2] != "-").then_some(args[2].as_str());
+            search(&args[1], &args[3..], false, correction, args[0] == "lookup")
+        }
         _ => Err("expected build DIR files..., or search QUERIES directories...".into()),
     }
 }

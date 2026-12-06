@@ -69,7 +69,7 @@ public class LuceneBench {
         };
     }
 
-    static void search(String queries, String[] dirs, String correction) throws Exception {
+    static void search(String queries, String[] dirs, String correction, boolean once) throws Exception {
         long start = System.nanoTime();
         var directories = new ArrayList<Directory>();
         var readers = new ArrayList<IndexReader>();
@@ -84,7 +84,7 @@ public class LuceneBench {
                  var overlap = extra == null ? null : DirectoryReader.open(extra)) {
                 var searcher = searcher(reader, overlap);
                 System.out.println("open\t" + (System.nanoTime() - start));
-                for (int rep = 0; rep <= 6; rep++) {
+                for (int rep = 0; rep <= (once ? 0 : 6); rep++) {
                     for (var spec : Files.readAllLines(Path.of(queries))) {
                         var pair = spec.split("\t");
                         start = System.nanoTime();
@@ -116,8 +116,9 @@ public class LuceneBench {
         var paths = Arrays.copyOfRange(args, 2, args.length);
         switch (args[0]) {
             case "build" -> build(args[1], paths);
-            case "search" -> search(args[1], paths, null);
-            case "corrected" -> search(args[1], Arrays.copyOfRange(paths, 1, paths.length), paths[0]);
+            case "search" -> search(args[1], paths, null, false);
+            case "corrected", "lookup" -> search(args[1], Arrays.copyOfRange(paths, 1, paths.length),
+                    paths[0].equals("-") ? null : paths[0], args[0].equals("lookup"));
             default -> throw new IllegalArgumentException(args[0]);
         }
     }

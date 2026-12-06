@@ -5,8 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import subprocess
 import sys
+import time
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import unquote
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -129,6 +132,58 @@ def verify_locator(work: Path, gid: str) -> dict:
     }
 
 
+def reopen_packages(work: Path, engine: str, expected: list[str]) -> dict:
+    """Time one fresh process and resolve the results from the unpacked delivery alone."""
+    with TemporaryDirectory(dir=work) as tmp:
+        cache = Path(tmp)
+        start = time.perf_counter()
+        for layout in (*MONTHS, "overlap"):
+            with ZipFile(work / "packages" / f"{engine}-{layout}.zip") as bundle:
+                bundle.extractall(cache / layout)
+            manifest = json.loads((cache / layout / "manifest.json").read_text())
+            for name, checksum in manifest["sha256"].items():
+                assert digest(cache / layout / name) == checksum
+        unpack = time.perf_counter() - start
+        query = cache / "query.tsv"
+        query.write_text("fiscal\tprescricao intercorrente|execucao fiscal\n")
+        cmd = (
+            ["java", "-Xmx2g", "-cp", f"{work}/jars:{work}/jars/*", "LuceneBench"]
+            if engine == "lucene"
+            else [str(work / "target/release/djen-tantivy-bench")]
+        )
+        start = time.perf_counter()
+        output = subprocess.check_output(
+            [
+                *cmd,
+                "lookup",
+                str(query),
+                str(cache / "overlap/index"),
+                *[str(cache / m / "index") for m in MONTHS],
+            ],
+            text=True,
+        )
+        ranked = output.splitlines()[-1].split("\t")[3].split(",")
+        assert ranked == expected
+        ranked_at = time.perf_counter()
+        ids = [int(v.split(":")[0]) for v in ranked]
+        paths = [str(cache / m / m / "pointers.parquet") for m in MONTHS]
+        with duckdb.connect() as con:
+            rows = con.execute(
+                """SELECT gid,cnj,date,court,kind,url,communication,hash
+                                  FROM read_parquet(?) WHERE gid IN (SELECT unnest(?))""",
+                [paths, ids],
+            ).fetchall()
+        assert set(ids) == {r[0] for r in rows}
+        done = time.perf_counter()
+        return {
+            "unpack_and_verify_s": unpack,
+            "new_process_rank_ms": (ranked_at - start) * 1000,
+            "rank_and_read_pointers_ms": (done - start) * 1000,
+            "groups": len(ids),
+            "pointers": len(rows),
+        }
+
+
 def verify(work: Path) -> None:
     results = work / "results"
     coverage = json.loads((work / "coverage.json").read_text())
@@ -155,6 +210,9 @@ def verify(work: Path) -> None:
             report["build_seconds"][layout] = float(
                 (results / f"{engine}-{layout}.build").read_text()
             )
+        report["reopened_packages"] = reopen_packages(
+            work, engine, all_top[engine, "corrected"]["fiscal"]
+        )
         summary["engines"][engine] = report
     summary["cross_engine"] = comparison(
         all_top["lucene", "corrected"], all_top["tantivy", "corrected"]
