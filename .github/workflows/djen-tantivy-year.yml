@@ -17,7 +17,7 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 55
     environment: dev
     env:
       PYTHONPATH: src
@@ -43,9 +43,34 @@ jobs:
           IAS3_ACCESS_KEY: ${{ secrets.IA_ACCESS_KEY }}
           IAS3_SECRET_KEY: ${{ secrets.IA_SECRET_KEY }}
         run: |
+          set -euo pipefail
           uv run --no-project --python 3.12 --with httpx --with structlog --with tenacity --with zstandard \
             python experiments/djen_engines/publish_year.py "$RUNNER_TEMP/tantivy-year" "$PUBLISH_ITEM"
           echo "https://archive.org/download/$PUBLISH_ITEM/catalog.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Query published November, extend the cache to twelve months and query again
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/tantivy-year"
+          catalog="https://archive.org/download/$PUBLISH_ITEM/catalog.json"
+          curl -fsSL --retry 10 --retry-delay 20 --retry-all-errors --max-time 30 "$catalog" -o "$work/public-catalog.json"
+          cmp "$work/public-catalog.json" "$work/packages/catalog.json"
+          client=(uv run --no-project --python 3.12 --with duckdb==1.5.5 python experiments/djen_engines/client.py)
+          query=('"prescrição intercorrente" "execução fiscal"')
+          cache="$work/client-cache"
+          "${client[@]}" --catalog "$catalog" --cache "$cache" --months 2026-11 -- "${query[@]}" > "$work/results/public-november.json"
+          "${client[@]}" --catalog "$catalog" --cache "$cache" "${query[@]}" > "$work/results/public-year-cached-november.json"
+          "${client[@]}" --catalog "$catalog" --cache "$cache" "${query[@]}" > "$work/results/public-year-warm.json"
+          uv run --no-project --python 3.12 python - "$work/results" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          cold, warm = (json.loads((root / f"public-year-{mode}.json").read_bytes()) for mode in ("cached-november", "warm"))
+          expected = (root / "all-monolith.tsv").read_text().splitlines()[1].split("\t")[-1]
+          assert [hit["id"] for hit in warm["results"]] == [pair.split(":")[0] for pair in expected.split(",")]
+          assert cold["results"] == warm["results"]
+          assert cold["metrics"]["bytes"] > 0 and warm["metrics"]["requests"] == warm["metrics"]["bytes"] == 0
+          PY
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
