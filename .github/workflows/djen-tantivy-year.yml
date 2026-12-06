@@ -20,7 +20,6 @@ jobs:
     timeout-minutes: 45
     env:
       PYTHONPATH: src
-      CARGO_TARGET_DIR: ${{ runner.temp }}/tantivy-target
       PUBLISH_ITEM: causaganha-djen-tjro-2026-tantivy-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
@@ -30,6 +29,7 @@ jobs:
       - name: Build twelve monthly packages and verify ranking
         run: |
           set -euo pipefail
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/tantivy-target"
           work="$RUNNER_TEMP/tantivy-year"
           mkdir -p "$work/tools"
           cargo test --locked --manifest-path experiments/djen_engines/Cargo.toml --release
