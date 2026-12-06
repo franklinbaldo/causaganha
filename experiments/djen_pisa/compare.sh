@@ -30,6 +30,6 @@ for layout in chronological bp; do
   args=(-e block_simdbp -i "$layout.index" -w "$layout.wand" --terms fwd.termlex
         --tokenizer whitespace -q queries.txt -k 20 -a ranked_and -s bm25 --bm25-k1 1.2 --bm25-b 0.75)
   evaluate_queries "${args[@]}" --documents "$doclex" > "$layout.trec"
-  queries "${args[@]}" --runs 25 > "$layout.timing"
   stat --format='%n %s' "$layout.index" "$layout.wand" "$doclex" fwd.termlex "$layout.docs" "$layout.freqs" | tee "$layout.sizes"
+  queries "${args[@]}" > "$layout.timing"
 done
