@@ -5,7 +5,9 @@ on:
     branches: [feat/djen-teor-piloto]
     paths:
       - '.github/workflows/djen-engines-experiment.yml'
-      - 'experiments/djen_engines/**'
+      - 'experiments/djen_engines/run.sh'
+      - 'experiments/djen_engines/prepare.py'
+      - 'experiments/djen_engines/LuceneBench.java'
 
 permissions:
   contents: read

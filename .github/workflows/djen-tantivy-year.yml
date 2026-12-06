@@ -1,0 +1,46 @@
+name: DJEN TJRO Tantivy 2026 snapshot
+
+on:
+  push:
+    branches: [feat/djen-teor-piloto]
+    paths:
+      - '.github/workflows/djen-tantivy-year.yml'
+      - 'experiments/djen_engines/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: djen-tantivy-year-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      PYTHONPATH: src
+      CARGO_TARGET_DIR: ${{ runner.temp }}/tantivy-target
+      PUBLISH_ITEM: causaganha-djen-tjro-2026-tantivy-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78
+        with:
+          version: "0.7.22"
+      - name: Build twelve monthly packages and verify ranking
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/tantivy-year"
+          mkdir -p "$work/tools"
+          cargo test --locked --manifest-path experiments/djen_engines/Cargo.toml --release
+          cargo build --locked --manifest-path experiments/djen_engines/Cargo.toml --release
+          cp "$CARGO_TARGET_DIR/release/djen-tantivy-bench" "$work/tools/"
+          uv run --no-project --python 3.12 --with duckdb==1.5.5 python experiments/djen_engines/year.py \
+            "$work" "$work/tools/djen-tantivy-bench" "https://archive.org/download/$PUBLISH_ITEM"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: djen-tantivy-year-results
+          path: |
+            ${{ runner.temp }}/tantivy-year/results/
+            ${{ runner.temp }}/tantivy-year/packages/catalog.json

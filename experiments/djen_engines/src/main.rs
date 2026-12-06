@@ -3,16 +3,26 @@ use std::collections::HashSet;
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
+use std::path::Path;
 use std::time::Instant;
 use tantivy::collector::TopDocs;
 use tantivy::query::{Bm25StatisticsProvider, BooleanQuery, Occur, PhraseQuery, Query, TermQuery};
 use tantivy::schema::*;
 use tantivy::{doc, DocId, Index, Score, Searcher, SegmentReader, TantivyDocument, Term};
 
+mod recurrence;
+use recurrence::Recurrence;
+
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const K: usize = 20;
 
-struct Selected<'a>(&'a [Searcher], Option<Searcher>);
+enum Correction {
+    None,
+    Pair(Searcher),
+    Months(Recurrence),
+}
+
+struct Selected<'a>(&'a [Searcher], Correction);
 
 impl Bm25StatisticsProvider for Selected<'_> {
     fn total_num_docs(&self) -> tantivy::Result<u64> {
@@ -21,13 +31,12 @@ impl Bm25StatisticsProvider for Selected<'_> {
             .iter()
             .map(|s| s.total_num_docs())
             .sum::<tantivy::Result<_>>()?;
-        Ok(total
-            - self
-                .1
-                .as_ref()
-                .map(|s| s.total_num_docs())
-                .transpose()?
-                .unwrap_or(0))
+        let duplicate = match &self.1 {
+            Correction::None => 0,
+            Correction::Pair(s) => s.total_num_docs()?,
+            Correction::Months(s) => s.docs,
+        };
+        difference(total, duplicate)
     }
     fn total_num_tokens(&self, field: Field) -> tantivy::Result<u64> {
         let total: u64 = self
@@ -35,13 +44,12 @@ impl Bm25StatisticsProvider for Selected<'_> {
             .iter()
             .map(|s| s.total_num_tokens(field))
             .sum::<tantivy::Result<_>>()?;
-        Ok(total
-            - self
-                .1
-                .as_ref()
-                .map(|s| s.total_num_tokens(field))
-                .transpose()?
-                .unwrap_or(0))
+        let duplicate = match &self.1 {
+            Correction::None => 0,
+            Correction::Pair(s) => s.total_num_tokens(field)?,
+            Correction::Months(s) => s.tokens,
+        };
+        difference(total, duplicate)
     }
     fn doc_freq(&self, term: &Term) -> tantivy::Result<u64> {
         let total: u64 = self
@@ -49,14 +57,21 @@ impl Bm25StatisticsProvider for Selected<'_> {
             .iter()
             .map(|s| s.doc_freq(term))
             .sum::<tantivy::Result<_>>()?;
-        Ok(total
-            - self
-                .1
-                .as_ref()
-                .map(|s| s.doc_freq(term))
-                .transpose()?
-                .unwrap_or(0))
+        let duplicate = match &self.1 {
+            Correction::None => 0,
+            Correction::Pair(s) => s.doc_freq(term)?,
+            Correction::Months(s) => s.doc_freq(term)?,
+        };
+        difference(total, duplicate)
     }
+}
+
+fn difference(total: u64, duplicates: u64) -> tantivy::Result<u64> {
+    total.checked_sub(duplicates).ok_or_else(|| {
+        tantivy::TantivyError::InvalidArgument(
+            "duplicate statistics exceed selected index statistics".into(),
+        )
+    })
 }
 
 fn build(out: &str, inputs: &[String]) -> Result<()> {
@@ -71,7 +86,12 @@ fn build(out: &str, inputs: &[String]) -> Result<()> {
     let mut writer = index.writer_with_num_threads::<TantivyDocument>(1, 100_000_000)?;
     writer.set_merge_policy(Box::new(tantivy::merge_policy::NoMergePolicy));
     for path in inputs {
-        for line in BufReader::new(File::open(path)?).lines() {
+        let reader: Box<dyn BufRead> = if path == "-" {
+            Box::new(std::io::stdin().lock())
+        } else {
+            Box::new(BufReader::new(File::open(path)?))
+        };
+        for line in reader.lines() {
             let line = line?;
             let (id, text) = line.split_once('\t').ok_or("invalid corpus row")?;
             writer.add_document(doc!(gid => id.parse::<u64>()?, body => text))?;
@@ -114,6 +134,7 @@ fn search(
     independent: bool,
     correction: Option<&str>,
     once: bool,
+    selection: Option<u64>,
 ) -> Result<()> {
     let start = Instant::now();
     let mut readers = Vec::new();
@@ -121,9 +142,10 @@ fn search(
         readers.push(Index::open_in_dir(path)?.reader()?.searcher());
     }
     let body = readers[0].schema().get_field("body")?;
-    let overlap = match correction {
-        Some(path) => Some(Index::open_in_dir(path)?.reader()?.searcher()),
-        None => None,
+    let overlap = match (correction, selection) {
+        (Some(path), Some(mask)) => Correction::Months(Recurrence::open(Path::new(path), mask)?),
+        (Some(path), None) => Correction::Pair(Index::open_in_dir(path)?.reader()?.searcher()),
+        (None, _) => Correction::None,
     };
     let selected = Selected(&readers, overlap);
     println!("open\t{}", start.elapsed().as_nanos());
@@ -179,11 +201,30 @@ fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("build") => build(&args[1], &args[2..]),
-        Some("search") => search(&args[1], &args[2..], false, None, false),
-        Some("independent") => search(&args[1], &args[2..], true, None, false),
+        Some("search") => search(&args[1], &args[2..], false, None, false, None),
+        Some("independent") => search(&args[1], &args[2..], true, None, false, None),
+        Some("recurrence") => recurrence::build(Path::new(&args[1]), Path::new(&args[2])),
+        Some("months" | "lookup-months") => {
+            let correction = (args[2] != "-").then_some(args[2].as_str());
+            search(
+                &args[1],
+                &args[4..],
+                false,
+                correction,
+                args[0] == "lookup-months",
+                Some(args[3].parse()?),
+            )
+        }
         Some("corrected" | "lookup") => {
             let correction = (args[2] != "-").then_some(args[2].as_str());
-            search(&args[1], &args[3..], false, correction, args[0] == "lookup")
+            search(
+                &args[1],
+                &args[3..],
+                false,
+                correction,
+                args[0] == "lookup",
+                None,
+            )
         }
         _ => Err("expected build DIR files..., or search QUERIES directories...".into()),
     }
